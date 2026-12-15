@@ -83,6 +83,62 @@ public sealed class PendingRephraseTests : IDisposable
         Assert.Equal(id, (await FindAsync())?.Id);
     }
 
+    [Fact]
+    public async Task BlockedWithRewriteIsPending()
+    {
+        var id = await AddAsync(MessageTier.Abusive, DeliveryState.Blocked, "neutral");
+        Assert.Equal(id, (await FindAsync())?.Id);
+    }
+
+    [Fact]
+    public async Task CrisisIsNeverPending()
+    {
+        // Even if a Crisis decision somehow carried a rewrite, "2" must never deliver it.
+        await AddAsync(MessageTier.Crisis, DeliveryState.Blocked, "softened threat");
+        Assert.Null(await FindAsync());
+    }
+
+    [Fact]
+    public async Task ResolvedOfferIsNotPending()
+    {
+        await AddAsync(MessageTier.Heated, DeliveryState.PendingRephrase, "calmer", resolved: true);
+        Assert.Null(await FindAsync());
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task BlockedWithoutRewriteIsNotPending(string? rewrite)
+    {
+        await AddAsync(MessageTier.OffTopic, DeliveryState.Blocked, rewrite);
+        Assert.Null(await FindAsync());
+    }
+
+    [Fact]
+    public async Task OnlyTheMostRecentMessageCounts()
+    {
+        await AddAsync(MessageTier.Heated, DeliveryState.PendingRephrase, "calmer", minutesAgo: 10);
+        await AddAsync(MessageTier.Clean, DeliveryState.Delivered, null, minutesAgo: 1);
+        Assert.Null(await FindAsync());
+    }
+
+    [Theory]
+    [InlineData(DeliveryState.Received)]
+    [InlineData(DeliveryState.Delivered)]
+    [InlineData(DeliveryState.Held)]
+    public async Task OtherStatesAreNotPending(DeliveryState state)
+    {
+        await AddAsync(MessageTier.Heated, state, "calmer");
+        Assert.Null(await FindAsync());
+    }
+
+    [Fact]
+    public async Task OtherPartysPendingMessageIsIgnored()
+    {
+        await AddAsync(MessageTier.Heated, DeliveryState.PendingRephrase, "calmer", from: _other);
+        Assert.Null(await FindAsync());
+    }
+
     public void Dispose()
     {
         _db.Dispose();

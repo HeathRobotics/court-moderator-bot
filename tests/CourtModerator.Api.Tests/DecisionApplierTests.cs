@@ -1,6 +1,7 @@
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Domain;
 using CourtModerator.Api.Floor;
+using CourtModerator.Api.Inbound;
 using CourtModerator.Api.Moderation;
 using CourtModerator.Api.Tests.Fakes;
 using CourtModerator.Api.Worker;
@@ -531,6 +532,62 @@ public sealed class DecisionApplierTests : IDisposable
             new ContextMessage(Speaker.OtherParent, "Can you take them Friday?"),
             new ContextMessage(Speaker.Sender, "I would like to talk about the schedule."),
         }, seen!.RecentContext);
+    }
+
+    // -------------------------------------------------------------------------
+    // ApplyAsync(RelayJob) dispatch — the production wiring of the rephrase flow
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task JobWithRephraseReplyRoutesToRephraseHandler()
+    {
+        // Message is an outstanding Heated offer with a rewrite.
+        await SetStateAsync(DeliveryState.PendingRephrase);
+        var m = await _db.Messages.SingleAsync(x => x.Id == MessageId);
+        m.Tier = MessageTier.Heated;
+        _db.ModerationDecisions.Add(new ModerationDecision
+        {
+            Id = Guid.NewGuid(), MessageId = MessageId, Tier = MessageTier.Heated, Relevant = true,
+            Rationale = "tone", SuggestedRewrite = "A calmer version.", ModelId = "m", RawJson = "{}",
+            CreatedAt = DateTimeOffset.UtcNow,
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        var moderatedTexts = new List<string>();
+        var moderator = new FakeModerator(r =>
+        {
+            moderatedTexts.Add(r.Text);
+            return new ModerationResult(MessageTier.Clean, true, "ok", null);
+        });
+
+        await BuildApplier(moderator).ApplyAsync(new RelayJob(MessageId, RephraseReply: "2"), CancellationToken.None);
+
+        // Only the rewrite is moderated (by the handler); the original is not re-moderated.
+        Assert.Equal(new[] { "A calmer version." }, moderatedTexts);
+        var sms = Assert.Single(_smsSender.Sent);
+        Assert.Equal(PartyBPhone, sms.To);
+        Assert.Equal("A calmer version.", sms.Body);
+        var msg = await ReloadMessageAsync();
+        Assert.Equal(Authorship.Ai, msg.Authorship);
+        Assert.Contains("message.delivered.ai", await AuditEventTypesAsync());
+    }
+
+    [Fact]
+    public async Task PlainJobModeratesTheMessage()
+    {
+        var moderatedTexts = new List<string>();
+        var moderator = new FakeModerator(r =>
+        {
+            moderatedTexts.Add(r.Text);
+            return new ModerationResult(MessageTier.Clean, true, "ok", null);
+        });
+
+        await BuildApplier(moderator).ApplyAsync(new RelayJob(MessageId), CancellationToken.None);
+
+        Assert.Equal(new[] { OriginalText }, moderatedTexts);
+        Assert.Equal(OriginalText, Assert.Single(_smsSender.Sent).Body);
+        Assert.Equal(DeliveryState.Delivered, (await ReloadMessageAsync()).DeliveryState);
     }
 
     // -------------------------------------------------------------------------
