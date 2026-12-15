@@ -3,6 +3,7 @@ using CourtModerator.Api.Floor;
 using CourtModerator.Api.Inbound;
 using CourtModerator.Api.Moderation;
 using CourtModerator.Api.Sms;
+using CourtModerator.Api.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Twilio.Clients;
@@ -26,6 +27,9 @@ builder.Services.AddSingleton<ITwilioRestClient>(
 builder.Services.AddScoped<ISmsSender, TwilioSmsSender>();
 
 builder.Services.AddSingleton<IRelayQueue, ChannelRelayQueue>();
+
+builder.Services.AddScoped<DecisionApplier>();
+builder.Services.AddHostedService<ModerationWorker>();
 
 var app = builder.Build();
 

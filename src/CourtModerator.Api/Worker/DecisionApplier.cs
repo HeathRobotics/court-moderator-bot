@@ -1,0 +1,228 @@
+using System.Text.Json;
+using CourtModerator.Api.Data;
+using CourtModerator.Api.Domain;
+using CourtModerator.Api.Floor;
+using CourtModerator.Api.Moderation;
+using CourtModerator.Api.Sms;
+using Microsoft.EntityFrameworkCore;
+
+namespace CourtModerator.Api.Worker;
+
+/// <summary>
+/// Applies a moderation decision to a single <see cref="Message"/>:
+/// loads context, calls <see cref="IModerator"/>, persists a <see cref="ModerationDecision"/>,
+/// and routes the message (deliver / hold-for-rephrase / block / crisis-resources).
+///
+/// Fail-safe guarantee: any exception from the moderator parks the message as
+/// <see cref="DeliveryState.Held"/> and is swallowed — no unmoderated content is ever forwarded.
+/// </summary>
+public sealed class DecisionApplier
+{
+    private readonly AppDbContext _db;
+    private readonly IModerator _moderator;
+    private readonly ISmsSender _smsSender;
+    private readonly IAuditLog _auditLog;
+
+    public DecisionApplier(
+        AppDbContext db,
+        IModerator moderator,
+        ISmsSender smsSender,
+        IAuditLog auditLog)
+    {
+        _db = db;
+        _moderator = moderator;
+        _smsSender = smsSender;
+        _auditLog = auditLog;
+    }
+
+    public async Task ApplyAsync(Guid messageId, CancellationToken ct)
+    {
+        // Load the message with its case (including both parties and the Twilio number).
+        var message = await _db.Messages
+            .Include(m => m.Case)
+                .ThenInclude(c => c!.Parties)
+            .Include(m => m.Case)
+                .ThenInclude(c => c!.Number)
+            .Include(m => m.FromParty)
+            .Include(m => m.ToParty)
+            .SingleAsync(m => m.Id == messageId, ct);
+
+        var @case = message.Case!;
+        var twilioNumber = @case.Number!.TwilioNumberE164;
+
+        // Sender is the FromParty; recipient is the ToParty (may be null for system-generated).
+        var senderParty = message.FromParty!;
+        var recipientParty = message.ToParty;
+
+        // Build bounded recent context: last 10 prior messages in this case (oldest-first).
+        // Pull (CreatedAt, OriginalText) to the client first so the ordering works on both
+        // SQL Server (DateTimeOffset) and SQLite (which cannot order by DateTimeOffset).
+        var priorMessages = await _db.Messages
+            .Where(m => m.CaseId == message.CaseId && m.Id != messageId)
+            .Select(m => new { m.CreatedAt, m.OriginalText })
+            .ToListAsync(ct);
+
+        var recentContext = priorMessages
+            .OrderByDescending(m => m.CreatedAt)
+            .Take(10)
+            .OrderBy(m => m.CreatedAt)
+            .Select(m => m.OriginalText)
+            .ToList();
+
+        var request = new ModerationRequest(message.OriginalText, recentContext);
+
+        ModerationResult? result = null;
+        try
+        {
+            result = await _moderator.ModerateAsync(request, ct);
+        }
+        catch (Exception)
+        {
+            // Fail-safe: park the message as Held; never forward unmoderated content.
+            message.DeliveryState = DeliveryState.Held;
+            await _db.SaveChangesAsync(ct);
+            await _auditLog.AppendAsync(
+                @case.Id,
+                "message.held",
+                new { messageId, reason = "moderator_exception" },
+                ct);
+            return;
+        }
+
+        // Persist the moderation decision.
+        var decision = new ModerationDecision
+        {
+            Id = Guid.NewGuid(),
+            MessageId = messageId,
+            Tier = result.Tier,
+            Relevant = result.Relevant,
+            Rationale = result.Rationale,
+            SuggestedRewrite = result.SuggestedRewrite,
+            ModelId = "claude-opus-4-8",
+            RawJson = JsonSerializer.Serialize(result),
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+
+        _db.ModerationDecisions.Add(decision);
+        message.Tier = result.Tier;
+
+        switch (result.Tier)
+        {
+            case MessageTier.Clean:
+                await ApplyCleanAsync(message, @case.Id, twilioNumber, recipientParty, ct);
+                break;
+
+            case MessageTier.Heated:
+                await ApplyHeatedAsync(message, twilioNumber, senderParty, result.SuggestedRewrite, ct);
+                break;
+
+            case MessageTier.Abusive:
+            case MessageTier.OffTopic:
+                await ApplyBlockedAsync(message, @case.Id, twilioNumber, senderParty, result.SuggestedRewrite, ct);
+                break;
+
+            case MessageTier.Crisis:
+                await ApplyCrisisAsync(message, @case.Id, twilioNumber, senderParty, ct);
+                break;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Per-tier handlers
+    // -------------------------------------------------------------------------
+
+    private async Task ApplyCleanAsync(
+        Message message,
+        Guid caseId,
+        string twilioNumber,
+        Party? recipientParty,
+        CancellationToken ct)
+    {
+        message.FinalText = message.OriginalText;
+        message.Authorship = Authorship.User;
+        message.DeliveryState = DeliveryState.Delivered;
+        message.DeliveredAt = DateTimeOffset.UtcNow;
+
+        await _db.SaveChangesAsync(ct);
+
+        if (recipientParty is not null)
+        {
+            await _smsSender.SendAsync(twilioNumber, recipientParty.PhoneE164, message.OriginalText, ct);
+        }
+
+        await _auditLog.AppendAsync(
+            caseId,
+            "message.delivered",
+            new { messageId = message.Id },
+            ct);
+    }
+
+    private async Task ApplyHeatedAsync(
+        Message message,
+        string twilioNumber,
+        Party senderParty,
+        string? suggestedRewrite,
+        CancellationToken ct)
+    {
+        message.DeliveryState = DeliveryState.PendingRephrase;
+
+        await _db.SaveChangesAsync(ct);
+
+        await _smsSender.SendAsync(
+            twilioNumber,
+            senderParty.PhoneE164,
+            SmsCopy.RephraseOffer(suggestedRewrite),
+            ct);
+
+        // No audit entry for Heated — no delivery event yet; Task 9 will handle re-send.
+    }
+
+    private async Task ApplyBlockedAsync(
+        Message message,
+        Guid caseId,
+        string twilioNumber,
+        Party senderParty,
+        string? suggestedRewrite,
+        CancellationToken ct)
+    {
+        message.DeliveryState = DeliveryState.Blocked;
+
+        await _db.SaveChangesAsync(ct);
+
+        await _smsSender.SendAsync(
+            twilioNumber,
+            senderParty.PhoneE164,
+            SmsCopy.BlockedRephrase(suggestedRewrite),
+            ct);
+
+        await _auditLog.AppendAsync(
+            caseId,
+            "message.blocked",
+            new { messageId = message.Id, tier = message.Tier?.ToString() },
+            ct);
+    }
+
+    private async Task ApplyCrisisAsync(
+        Message message,
+        Guid caseId,
+        string twilioNumber,
+        Party senderParty,
+        CancellationToken ct)
+    {
+        message.DeliveryState = DeliveryState.Blocked;
+
+        await _db.SaveChangesAsync(ct);
+
+        await _smsSender.SendAsync(
+            twilioNumber,
+            senderParty.PhoneE164,
+            SmsCopy.CrisisResources,
+            ct);
+
+        await _auditLog.AppendAsync(
+            caseId,
+            "message.crisis",
+            new { messageId = message.Id },
+            ct);
+    }
+}
