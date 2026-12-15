@@ -53,6 +53,14 @@ builder.Services.AddHostedService<ModerationWorker>();
 
 var app = builder.Build();
 
+// Production applies pending EF migrations before the worker starts. Safe because the
+// container app is pinned to a single replica (see infra/main.bicep: maxReplicas = 1).
+if (app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
+{
+    using var scope = app.Services.CreateScope();
+    scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.Migrate();
+}
+
 app.MapGet("/health", () => "ok");
 app.MapSmsWebhook();
 

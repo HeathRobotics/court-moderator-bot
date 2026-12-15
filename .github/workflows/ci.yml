@@ -1,0 +1,24 @@
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.x'
+
+      - name: Test
+        run: dotnet test CourtModerator.sln -c Release
+
+      - name: Validate infrastructure
+        run: az bicep build --file infra/main.bicep --stdout > /dev/null
