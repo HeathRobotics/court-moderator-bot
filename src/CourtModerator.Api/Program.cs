@@ -1,5 +1,6 @@
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Floor;
+using CourtModerator.Api.Inbound;
 using CourtModerator.Api.Moderation;
 using CourtModerator.Api.Sms;
 using Microsoft.EntityFrameworkCore;
@@ -24,9 +25,12 @@ builder.Services.AddSingleton<ITwilioRestClient>(
     new TwilioRestClient(twilioAccountSid, twilioAuthToken));
 builder.Services.AddScoped<ISmsSender, TwilioSmsSender>();
 
+builder.Services.AddSingleton<IRelayQueue, ChannelRelayQueue>();
+
 var app = builder.Build();
 
 app.MapGet("/health", () => "ok");
+app.MapSmsWebhook();
 
 app.Run();
 
