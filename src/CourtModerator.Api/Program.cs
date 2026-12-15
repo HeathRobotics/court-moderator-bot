@@ -16,6 +16,7 @@ var connectionString = builder.Configuration["ConnectionStrings:DefaultConnectio
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(connectionString));
 
+builder.Services.AddSingleton<AuditAppendLock>();
 builder.Services.AddScoped<IAuditLog, HashChainAuditLog>();
 builder.Services.AddSingleton<IAnthropicInvoker, AnthropicInvoker>();
 builder.Services.AddScoped<IModerator, ClaudeModerator>();

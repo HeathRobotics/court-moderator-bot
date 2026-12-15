@@ -20,11 +20,24 @@ public sealed class HashChainAuditLog : IAuditLog
 {
     private const string GenesisHash = "GENESIS";
 
-    private readonly AppDbContext _db;
+    /// <summary>Retries after a Seq primary-key conflict (another writer took the same Seq).</summary>
+    private const int MaxSeqConflictRetries = 3;
 
-    public HashChainAuditLog(AppDbContext db) => _db = db;
+    private readonly AppDbContext _db;
+    private readonly AuditAppendLock _appendLock;
+
+    public HashChainAuditLog(AppDbContext db, AuditAppendLock appendLock)
+    {
+        _db = db;
+        _appendLock = appendLock;
+    }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Appends are serialized in-process by <see cref="AuditAppendLock"/>. A Seq conflict from a
+    /// writer outside this process is detected and retried up to <see cref="MaxSeqConflictRetries"/>
+    /// times. Multi-instance deployment still needs a DB lock (sp_getapplock) — deferred.
+    /// </remarks>
     public async Task<AuditEntry> AppendAsync(
         Guid caseId,
         string eventType,
@@ -32,9 +45,40 @@ public sealed class HashChainAuditLog : IAuditLog
         CancellationToken ct)
     {
         var payloadJson = JsonSerializer.Serialize(payload);
+
+        await _appendLock.Gate.WaitAsync(ct);
+        try
+        {
+            for (var attempt = 0; ; attempt++)
+            {
+                var entry = await BuildNextEntryAsync(caseId, eventType, payloadJson, ct);
+                _db.AuditEntries.Add(entry);
+                try
+                {
+                    await _db.SaveChangesAsync(ct);
+                    return entry;
+                }
+                catch (DbUpdateException) when (attempt < MaxSeqConflictRetries)
+                {
+                    _db.Entry(entry).State = EntityState.Detached;
+
+                    // Only a genuine Seq conflict is retried; any other failure propagates.
+                    if (!await _db.AuditEntries.AnyAsync(e => e.Seq == entry.Seq, ct))
+                        throw;
+                }
+            }
+        }
+        finally
+        {
+            _appendLock.Gate.Release();
+        }
+    }
+
+    private async Task<AuditEntry> BuildNextEntryAsync(
+        Guid caseId, string eventType, string payloadJson, CancellationToken ct)
+    {
         var createdAt = DateTimeOffset.UtcNow;
 
-        // Determine prev hash and next seq atomically within this call.
         var maxSeq = await _db.AuditEntries
             .OrderByDescending(e => e.Seq)
             .Select(e => (long?)e.Seq)
@@ -49,23 +93,16 @@ public sealed class HashChainAuditLog : IAuditLog
                 .SingleAsync(ct)
             : GenesisHash;
 
-        var hash = ComputeHash(prevHash, seq, caseId, eventType, payloadJson, createdAt);
-
-        var entry = new AuditEntry
+        return new AuditEntry
         {
             Seq = seq,
             CaseId = caseId,
             EventType = eventType,
             PayloadJson = payloadJson,
             PrevHash = prevHash,
-            Hash = hash,
+            Hash = ComputeHash(prevHash, seq, caseId, eventType, payloadJson, createdAt),
             CreatedAt = createdAt,
         };
-
-        _db.AuditEntries.Add(entry);
-        await _db.SaveChangesAsync(ct);
-
-        return entry;
     }
 
     /// <inheritdoc/>

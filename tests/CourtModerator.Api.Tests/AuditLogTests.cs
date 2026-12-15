@@ -32,7 +32,7 @@ public sealed class AuditLogTests : IDisposable
     {
         var caseId = Guid.NewGuid();
         await using var db = CreateContext();
-        var log = new HashChainAuditLog(db);
+        var log = new HashChainAuditLog(db, new AuditAppendLock());
 
         var e1 = await log.AppendAsync(caseId, "MsgReceived", new { text = "hello" }, CancellationToken.None);
         var e2 = await log.AppendAsync(caseId, "MsgModerated", new { verdict = "pass" }, CancellationToken.None);
@@ -59,7 +59,7 @@ public sealed class AuditLogTests : IDisposable
         // Append two entries
         await using (var db = CreateContext())
         {
-            var log = new HashChainAuditLog(db);
+            var log = new HashChainAuditLog(db, new AuditAppendLock());
             await log.AppendAsync(caseId, "MsgReceived", new { text = "hello" }, CancellationToken.None);
             await log.AppendAsync(caseId, "MsgDelivered", new { sid = "SM123" }, CancellationToken.None);
         }
@@ -75,7 +75,7 @@ public sealed class AuditLogTests : IDisposable
         // VerifyAsync on a third fresh context should detect tampering
         await using (var db = CreateContext())
         {
-            var log = new HashChainAuditLog(db);
+            var log = new HashChainAuditLog(db, new AuditAppendLock());
             var intact = await log.VerifyAsync(CancellationToken.None);
             Assert.False(intact);
         }
@@ -88,7 +88,7 @@ public sealed class AuditLogTests : IDisposable
 
         await using (var db = CreateContext())
         {
-            var log = new HashChainAuditLog(db);
+            var log = new HashChainAuditLog(db, new AuditAppendLock());
             await log.AppendAsync(caseId, "message.blocked", new { text = "abuse" }, CancellationToken.None);
             await log.AppendAsync(caseId, "message.delivered", new { sid = "SM123" }, CancellationToken.None);
         }
@@ -103,7 +103,7 @@ public sealed class AuditLogTests : IDisposable
 
         await using (var db = CreateContext())
         {
-            Assert.False(await new HashChainAuditLog(db).VerifyAsync(CancellationToken.None));
+            Assert.False(await new HashChainAuditLog(db, new AuditAppendLock()).VerifyAsync(CancellationToken.None));
         }
     }
 
@@ -116,7 +116,7 @@ public sealed class AuditLogTests : IDisposable
 
         await using (var db = CreateContext())
         {
-            await new HashChainAuditLog(db).AppendAsync(caseId, "message.held", new { a = 1 }, CancellationToken.None);
+            await new HashChainAuditLog(db, new AuditAppendLock()).AppendAsync(caseId, "message.held", new { a = 1 }, CancellationToken.None);
         }
 
         await using (var db = CreateContext())
@@ -129,7 +129,7 @@ public sealed class AuditLogTests : IDisposable
 
         await using (var db = CreateContext())
         {
-            Assert.False(await new HashChainAuditLog(db).VerifyAsync(CancellationToken.None));
+            Assert.False(await new HashChainAuditLog(db, new AuditAppendLock()).VerifyAsync(CancellationToken.None));
         }
     }
 
@@ -139,7 +139,7 @@ public sealed class AuditLogTests : IDisposable
         var caseId = Guid.NewGuid();
 
         await using var db = CreateContext();
-        var log = new HashChainAuditLog(db);
+        var log = new HashChainAuditLog(db, new AuditAppendLock());
 
         await log.AppendAsync(caseId, "MsgReceived", new { text = "hello" }, CancellationToken.None);
         await log.AppendAsync(caseId, "MsgDelivered", new { sid = "SM123" }, CancellationToken.None);

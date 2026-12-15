@@ -48,7 +48,7 @@ public sealed class DecisionApplierTests : IDisposable
 
         SeedDb();
 
-        _auditLog = new HashChainAuditLog(_db);
+        _auditLog = new HashChainAuditLog(_db, new AuditAppendLock());
         _smsSender = new FakeSmsSender();
     }
 

@@ -71,7 +71,7 @@ public sealed class RephraseHandlerTests : IDisposable
         });
         _db.SaveChanges();
         _db.ChangeTracker.Clear();
-        _audit = new HashChainAuditLog(_db);
+        _audit = new HashChainAuditLog(_db, new AuditAppendLock());
     }
 
     public void Dispose()
