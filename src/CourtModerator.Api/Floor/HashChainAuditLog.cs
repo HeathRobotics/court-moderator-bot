@@ -49,7 +49,7 @@ public sealed class HashChainAuditLog : IAuditLog
                 .SingleAsync(ct)
             : GenesisHash;
 
-        var hash = ComputeHash(prevHash, seq, eventType, payloadJson, createdAt);
+        var hash = ComputeHash(prevHash, seq, caseId, eventType, payloadJson, createdAt);
 
         var entry = new AuditEntry
         {
@@ -88,6 +88,7 @@ public sealed class HashChainAuditLog : IAuditLog
             var recomputed = ComputeHash(
                 entry.PrevHash,
                 entry.Seq,
+                entry.CaseId,
                 entry.EventType,
                 entry.PayloadJson,
                 entry.CreatedAt);
@@ -116,23 +117,30 @@ public sealed class HashChainAuditLog : IAuditLog
     }
 
     // -------------------------------------------------------------------------
-    // Hash = SHA256Hex(PrevHash + Seq + EventType + PayloadJson + CreatedAtMs)
+    // Hash = SHA256Hex(LP(PrevHash) + LP(Seq) + LP(CaseId) + LP(EventType) + LP(PayloadJson) + LP(CreatedAtMs))
+    // where LP(x) = "<length of x>:" + x. Length-prefixing makes field boundaries unambiguous,
+    // so characters cannot be shifted from one field to its neighbour without changing the hash.
     // -------------------------------------------------------------------------
     private static string ComputeHash(
         string prevHash,
         long seq,
+        Guid caseId,
         string eventType,
         string payloadJson,
         DateTimeOffset createdAt)
     {
-        var createdAtMs = createdAt.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture);
-        var input = prevHash
-                  + seq.ToString(CultureInfo.InvariantCulture)
-                  + eventType
-                  + payloadJson
-                  + createdAtMs;
+        var input = new StringBuilder();
+        AppendField(input, prevHash);
+        AppendField(input, seq.ToString(CultureInfo.InvariantCulture));
+        AppendField(input, caseId.ToString("D"));
+        AppendField(input, eventType);
+        AppendField(input, payloadJson);
+        AppendField(input, createdAt.ToUnixTimeMilliseconds().ToString(CultureInfo.InvariantCulture));
 
-        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(input));
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(input.ToString()));
         return Convert.ToHexStringLower(bytes);
     }
+
+    private static void AppendField(StringBuilder sb, string value) =>
+        sb.Append(value.Length.ToString(CultureInfo.InvariantCulture)).Append(':').Append(value);
 }
