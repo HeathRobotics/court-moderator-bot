@@ -280,6 +280,16 @@ public sealed class SmsWebhookTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task RejectsNonFormBodyWithBadRequest()
+    {
+        var client = _factory.CreateClient();
+
+        var response = await client.PostAsync("/sms/inbound", content: null);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
+
+    [Fact]
     public async Task RejectsBadSignature()
     {
         var client = _factory.CreateClient();

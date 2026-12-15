@@ -55,7 +55,12 @@ public static class SmsWebhook
             requestUrl = $"{request.Scheme}://{request.Host}/sms/inbound";
         }
 
-        // Read form body for signature computation
+        // Read form body for signature computation. Twilio always posts a form; anything else is not Twilio.
+        if (!request.HasFormContentType)
+        {
+            return Results.BadRequest();
+        }
+
         var form = await request.ReadFormAsync(ct);
         var postParams = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var key in form.Keys)
