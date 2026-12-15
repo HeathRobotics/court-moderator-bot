@@ -169,7 +169,7 @@ public static class SmsWebhook
             ProviderMessageSid = messageSid,
             OriginalText = body,
             Authorship = Authorship.User,
-            DeliveryState = DeliveryState.PendingRephrase,
+            DeliveryState = DeliveryState.Received,
             CreatedAt = DateTimeOffset.UtcNow,
         };
 

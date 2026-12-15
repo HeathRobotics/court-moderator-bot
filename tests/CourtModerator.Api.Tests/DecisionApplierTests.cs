@@ -100,7 +100,7 @@ public sealed class DecisionApplierTests : IDisposable
             ToPartyId = PartyBId,
             OriginalText = OriginalText,
             Authorship = Authorship.User,
-            DeliveryState = DeliveryState.Held, // placeholder until worker processes it
+            DeliveryState = DeliveryState.Received, // as persisted by the webhook
             CreatedAt = DateTimeOffset.UtcNow
         });
 
@@ -232,8 +232,6 @@ public sealed class DecisionApplierTests : IDisposable
     [Fact]
     public async Task ModeratorFailureHolds()
     {
-        // Arrange: message is mid-flow (PendingRephrase), so Held is a real transition
-        await SetStateAsync(DeliveryState.PendingRephrase);
         var moderator = new FakeModerator(_ => throw new InvalidOperationException("Moderator unavailable"));
         var applier = BuildApplier(moderator);
 
@@ -332,6 +330,43 @@ public sealed class DecisionApplierTests : IDisposable
         var msg = await ReloadMessageAsync();
         Assert.Equal(DeliveryState.PendingRephrase, msg.DeliveryState);
         Assert.Null(msg.DeliveredAt);
+    }
+
+    [Theory]
+    [InlineData(DeliveryState.Delivered)]
+    [InlineData(DeliveryState.Blocked)]
+    [InlineData(DeliveryState.Held)]
+    [InlineData(DeliveryState.PendingRephrase)]
+    public async Task OnlyReceivedMessagesAreModerated(DeliveryState state)
+    {
+        await SetStateAsync(state);
+        var calls = 0;
+        var moderator = new FakeModerator(_ =>
+        {
+            calls++;
+            return new ModerationResult(MessageTier.Clean, true, "Fine message", null);
+        });
+
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        Assert.Equal(0, calls);
+        Assert.Empty(_smsSender.Sent);
+        Assert.Empty(await AuditEntriesAsync());
+        Assert.Equal(state, (await ReloadMessageAsync()).DeliveryState);
+    }
+
+    [Fact]
+    public async Task ReplayedJobDoesNotDeliverTwice()
+    {
+        var moderator = new FakeModerator(_ =>
+            new ModerationResult(MessageTier.Clean, true, "Fine message", null));
+
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+        _db.ChangeTracker.Clear();
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        Assert.Single(_smsSender.Sent);
+        Assert.Single(await AuditEntriesAsync(), e => e.EventType == "message.delivered");
     }
 
     // -------------------------------------------------------------------------

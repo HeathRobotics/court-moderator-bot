@@ -137,6 +137,10 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
             if (queueDescriptor != null) services.Remove(queueDescriptor);
             services.AddSingleton<IRelayQueue>(Queue);
 
+            // No background worker in webhook tests: jobs are only captured, never moderated.
+            var workers = services.Where(d => d.ImplementationType == typeof(CourtModerator.Api.Worker.ModerationWorker)).ToList();
+            foreach (var d in workers) services.Remove(d);
+
             var smsDescriptors = services.Where(d => d.ServiceType == typeof(CourtModerator.Api.Sms.ISmsSender)).ToList();
             foreach (var d in smsDescriptors) services.Remove(d);
             services.AddSingleton<CourtModerator.Api.Sms.ISmsSender>(Sms);
@@ -341,7 +345,7 @@ public sealed class SmsWebhookTests : IAsyncLifetime
         Assert.NotNull(message);
         Assert.Equal(_factory.CaseId, message.CaseId);
         Assert.Equal(Authorship.User, message.Authorship);
-        Assert.Equal(DeliveryState.PendingRephrase, message.DeliveryState);
+        Assert.Equal(DeliveryState.Received, message.DeliveryState);
 
         Assert.Single(_factory.Queue.Jobs);
         Assert.Equal(message.Id, _factory.Queue.Jobs[0].MessageId);

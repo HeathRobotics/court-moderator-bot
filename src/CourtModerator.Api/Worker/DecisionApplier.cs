@@ -73,6 +73,16 @@ public sealed class DecisionApplier
             .Include(m => m.ToParty)
             .SingleAsync(m => m.Id == messageId, ct);
 
+        // Idempotency: only a Received message is moderated. A replayed job (startup sweep,
+        // duplicate enqueue) for a message that already moved on is a no-op.
+        if (message.DeliveryState != DeliveryState.Received)
+        {
+            _logger.LogInformation(
+                "Skipping moderation for message {MessageId}: state is {State}, not Received",
+                messageId, message.DeliveryState);
+            return;
+        }
+
         var @case = message.Case!;
         var twilioNumber = @case.Number!.TwilioNumberE164;
 

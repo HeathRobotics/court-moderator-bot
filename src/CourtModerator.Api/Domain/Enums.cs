@@ -29,6 +29,8 @@ public enum Authorship
 
 public enum DeliveryState
 {
+    /// <summary>Persisted by the webhook; not yet moderated. Re-enqueued on worker startup.</summary>
+    Received,
     Delivered,
     Blocked,
     Held,
