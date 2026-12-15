@@ -13,8 +13,17 @@ public static class SmsCopy
     public const string CrisisResources =
         "If you are in danger, call 911. National DV Hotline: call 1-800-799-7233 or text START to 88788. Suicide & Crisis Lifeline: call or text 988.";
 
+    /// <summary>Options for a blocked (Abusive/OffTopic) message: it can never be sent as written.</summary>
     public const string RephraseOptions =
         "Reply 1 to write your own message, or 2 to send the suggested version.";
+
+    /// <summary>Options for a Heated message with a suggested rewrite.</summary>
+    public const string HeatedOptions =
+        "Reply 1 to write your own message, 2 to send the suggested version, or 3 to send yours as written.";
+
+    /// <summary>Options for a Heated message without a suggested rewrite: never offers 2.</summary>
+    public const string HeatedOptionsNoRewrite =
+        "Reply 1 to write your own message, or 3 to send yours as written.";
 
     /// <summary>Sent to the sender when the suggested version fails its own moderation check.</summary>
     public const string RewriteNotSent =
@@ -29,18 +38,19 @@ public static class SmsCopy
         "and keep all contact on this number.";
 
     /// <summary>
-    /// Sent to the sender when a Heated message is held for voluntary rephrasing.
-    /// Includes the AI-suggested rewrite when one is available.
+    /// Sent to the sender when a Heated message is held for voluntary rephrasing. The message
+    /// has not been sent; the sender may write their own, send the suggested rewrite (when one
+    /// exists), or send theirs as written.
     /// </summary>
     public static string RephraseOffer(string? suggestedRewrite)
     {
         const string intro =
-            "Your message was flagged for tone. " +
-            "Please consider rephrasing before it is forwarded.";
+            "Your message was flagged for tone and has not been sent. " +
+            "Please consider rephrasing it.";
 
         return suggestedRewrite is { Length: > 0 }
-            ? $"{intro}\n\nSuggested rewrite: \"{suggestedRewrite}\"\n\n{RephraseOptions}"
-            : intro;
+            ? $"{intro}\n\nSuggested rewrite: \"{suggestedRewrite}\"\n\n{HeatedOptions}"
+            : $"{intro}\n\n{HeatedOptionsNoRewrite}";
     }
 
     /// <summary>

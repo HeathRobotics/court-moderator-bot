@@ -7,9 +7,11 @@ namespace CourtModerator.Api.Inbound;
 public static class PendingRephrase
 {
     /// <summary>
-    /// Returns the sender's most recent message in the case if it is awaiting a rephrase action:
-    /// PendingRephrase or Blocked, not Crisis, has a decision with a non-empty SuggestedRewrite,
-    /// and is not yet resolved. Otherwise null.
+    /// Returns the sender's most recent message in the case if it is awaiting a rephrase action,
+    /// otherwise null. It must be PendingRephrase or Blocked, not Crisis, and not yet resolved.
+    /// A Heated (PendingRephrase) message is pending even without a suggested rewrite, because
+    /// "1" (write your own) and "3" (send as written) need none. A Blocked message is pending
+    /// only when its decision has a non-empty SuggestedRewrite.
     /// </summary>
     public static async Task<Message?> FindAsync(
         AppDbContext db, Guid caseId, Guid senderPartyId, CancellationToken ct)
@@ -29,6 +31,9 @@ public static class PendingRephrase
         {
             return null;
         }
+
+        if (message.DeliveryState == DeliveryState.PendingRephrase && message.Tier == MessageTier.Heated)
+            return message;
 
         var hasRewrite = await db.ModerationDecisions
             .AnyAsync(d => d.MessageId == message.Id && d.SuggestedRewrite != null && d.SuggestedRewrite != "", ct);

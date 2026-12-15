@@ -197,7 +197,7 @@ public sealed class RephraseHandlerTests : IDisposable
 
         var sent = Assert.Single(_sms.Sent);
         Assert.Equal(SenderPhone, sent.To);
-        Assert.Equal(SmsCopy.RephraseOptions, sent.Body);
+        Assert.Equal(SmsCopy.HeatedOptions, sent.Body);
         var m = await ReloadAsync();
         Assert.Equal(DeliveryState.PendingRephrase, m.DeliveryState);
         Assert.Null(m.RephraseResolvedAt);
@@ -284,4 +284,116 @@ public sealed class RephraseHandlerTests : IDisposable
     [Fact]
     public void RewriteNotSentCopy()
         => Assert.Equal("The suggested version could not be sent. Please write your own message.", SmsCopy.RewriteNotSent);
+
+    // -------------------------------------------------------------------------
+    // I9: a Heated sender may send the original as written ("3")
+    // -------------------------------------------------------------------------
+
+    private async Task MakeBlockedAbusiveAsync()
+    {
+        _db.ChangeTracker.Clear();
+        var m = await _db.Messages.SingleAsync(x => x.Id == _messageId);
+        m.Tier = MessageTier.Abusive;
+        m.DeliveryState = DeliveryState.Blocked;
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+    }
+
+    private async Task RemoveRewriteAsync()
+    {
+        _db.ChangeTracker.Clear();
+        var d = await _db.ModerationDecisions.SingleAsync(x => x.MessageId == _messageId);
+        d.SuggestedRewrite = null;
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+    }
+
+    [Fact]
+    public async Task SendAsWrittenDeliversHeatedOriginal()
+    {
+        var (sender, pending) = await LoadAsync();
+        await Handler().HandleAsync(sender, pending, "3", CancellationToken.None);
+
+        var sent = Assert.Single(_sms.Sent);
+        Assert.Equal(TwilioNumber, sent.From);
+        Assert.Equal(RecipientPhone, sent.To);
+        Assert.Equal(Original, sent.Body);
+
+        var m = await ReloadAsync();
+        Assert.Equal(DeliveryState.Delivered, m.DeliveryState);
+        Assert.Equal(Authorship.User, m.Authorship);
+        Assert.Equal(Original, m.FinalText);
+        Assert.NotNull(m.DeliveredAt);
+        Assert.NotNull(m.RephraseResolvedAt);
+
+        var p = SnapshotAssert.Snapshot(Assert.Single(await AuditAsync(), e => e.EventType == "message.delivered.heated"));
+        Assert.Equal(Original, p.Str("originalText"));
+        Assert.Equal(Original, p.Str("finalText"));
+        Assert.Equal("User", p.Str("authorship"));
+        Assert.Equal("Heated", p.Str("tier"));
+        Assert.Equal("Delivered", p.Str("deliveryState"));
+    }
+
+    [Fact]
+    public async Task SendAsWrittenIsIdempotent()
+    {
+        var (sender, pending) = await LoadAsync();
+        await Handler().HandleAsync(sender, pending, "3", CancellationToken.None);
+        (sender, pending) = await LoadAsync();
+        await Handler().HandleAsync(sender, pending, "3", CancellationToken.None);
+
+        Assert.Single(_sms.Sent);
+        Assert.Single(await AuditAsync(), e => e.EventType == "message.delivered.heated");
+    }
+
+    [Fact]
+    public async Task SendAsWrittenSendFailureHolds()
+    {
+        _sms.ThrowOnSend = new InvalidOperationException("boom");
+        var (sender, pending) = await LoadAsync();
+        await Handler().HandleAsync(sender, pending, "3", CancellationToken.None);
+
+        var m = await ReloadAsync();
+        Assert.Equal(DeliveryState.Held, m.DeliveryState);
+        Assert.Null(m.DeliveredAt);
+        var entries = await AuditAsync();
+        Assert.DoesNotContain(entries, e => e.EventType == "message.delivered.heated");
+        var p = SnapshotAssert.Snapshot(Assert.Single(entries, e => e.EventType == "message.send_failed"));
+        Assert.Equal(Original, p.Str("originalText"));
+        Assert.Equal("InvalidOperationException", p.Str("exceptionType"));
+    }
+
+    [Fact]
+    public async Task SendAsWrittenIsNotAllowedForBlockedMessages()
+    {
+        await MakeBlockedAbusiveAsync();
+        var (sender, pending) = await LoadAsync();
+        await Handler().HandleAsync(sender, pending, "3", CancellationToken.None);
+
+        var sent = Assert.Single(_sms.Sent);
+        Assert.Equal(SenderPhone, sent.To);
+        Assert.Equal(SmsCopy.RephraseOptions, sent.Body);
+        var m = await ReloadAsync();
+        Assert.Equal(DeliveryState.Blocked, m.DeliveryState);
+        Assert.Null(m.RephraseResolvedAt);
+        Assert.Null(m.DeliveredAt);
+        Assert.Empty(await AuditAsync());
+    }
+
+    [Fact]
+    public async Task HeatedWithoutRewriteRepromptsOnTwoAndAcceptsThree()
+    {
+        await RemoveRewriteAsync();
+        var (sender, pending) = await LoadAsync();
+        await Handler().HandleAsync(sender, pending, "2", CancellationToken.None);
+
+        var reprompt = Assert.Single(_sms.Sent);
+        Assert.Equal(SenderPhone, reprompt.To);
+        Assert.Equal(SmsCopy.HeatedOptionsNoRewrite, reprompt.Body);
+
+        (sender, pending) = await LoadAsync();
+        await Handler().HandleAsync(sender, pending, "3", CancellationToken.None);
+        Assert.Equal(RecipientPhone, _sms.Sent[1].To);
+        Assert.Equal(DeliveryState.Delivered, (await ReloadAsync()).DeliveryState);
+    }
 }

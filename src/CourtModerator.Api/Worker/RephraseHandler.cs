@@ -8,7 +8,10 @@ using Microsoft.Extensions.Logging;
 
 namespace CourtModerator.Api.Worker;
 
-/// <summary>Handles a sender's reply to a rephrase offer (1 = write own, 2 = send AI version).</summary>
+/// <summary>
+/// Handles a sender's reply to a rephrase offer: 1 = write your own, 2 = send the (moderated)
+/// AI version, 3 = send a Heated original as written. Anything else re-prompts.
+/// </summary>
 public sealed class RephraseHandler
 {
     private readonly AppDbContext _db;
@@ -33,34 +36,85 @@ public sealed class RephraseHandler
 
     public async Task HandleAsync(Party sender, Message pending, string reply, CancellationToken ct)
     {
+        // A resolved offer (duplicate webhook, or replies racing each other) takes no further action.
+        if (pending.RephraseResolvedAt is not null) return;
+
         var twilioNumber = (await _db.CaseNumbers.SingleAsync(n => n.CaseId == pending.CaseId, ct))
             .TwilioNumberE164;
+
+        // Only a Heated message may be sent as written; a blocked one never can.
+        var isHeated = pending.Tier == MessageTier.Heated && pending.DeliveryState == DeliveryState.PendingRephrase;
+        var hasRewrite = await _db.ModerationDecisions
+            .AnyAsync(d => d.MessageId == pending.Id && d.SuggestedRewrite != null && d.SuggestedRewrite != "", ct);
 
         switch (reply.Trim())
         {
             case "1":
-                if (pending.RephraseResolvedAt is null)
-                {
-                    pending.RephraseResolvedAt = DateTimeOffset.UtcNow;
-                    await _db.SaveChangesAsync(ct);
-                    await _smsSender.SendAsync(twilioNumber, sender.PhoneE164, SmsCopy.WriteYourOwn, ct);
-                }
+                pending.RephraseResolvedAt = DateTimeOffset.UtcNow;
+                await _db.SaveChangesAsync(ct);
+                await _smsSender.SendAsync(twilioNumber, sender.PhoneE164, SmsCopy.WriteYourOwn, ct);
                 break;
 
-            case "2":
+            case "2" when hasRewrite:
                 await AcceptAiVersionAsync(sender, pending, twilioNumber, ct);
                 break;
 
+            case "3" when isHeated:
+                await SendAsWrittenAsync(pending, twilioNumber, ct);
+                break;
+
             default:
-                await _smsSender.SendAsync(twilioNumber, sender.PhoneE164, SmsCopy.RephraseOptions, ct);
+                var options = !isHeated ? SmsCopy.RephraseOptions
+                    : hasRewrite ? SmsCopy.HeatedOptions
+                    : SmsCopy.HeatedOptionsNoRewrite;
+                await _smsSender.SendAsync(twilioNumber, sender.PhoneE164, options, ct);
                 break;
         }
     }
 
+    /// <summary>
+    /// "3" on a Heated message: the sender may still send their own (non-abusive, relevant)
+    /// wording. Delivers OriginalText with the same send-failure handling as a Clean delivery.
+    /// </summary>
+    private async Task SendAsWrittenAsync(Message pending, string twilioNumber, CancellationToken ct)
+    {
+        var recipient = await _db.Parties.SingleOrDefaultAsync(p => p.Id == pending.ToPartyId, ct);
+        if (recipient is null) return;
+        var decision = await _db.ModerationDecisions.FirstOrDefaultAsync(d => d.MessageId == pending.Id, ct);
+
+        pending.FinalText = pending.OriginalText;
+        pending.Authorship = Authorship.User;
+        pending.RephraseResolvedAt = DateTimeOffset.UtcNow;
+
+        try
+        {
+            await _smsSender.SendAsync(twilioNumber, recipient.PhoneE164, pending.OriginalText, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Send-as-written delivery failed for message {MessageId}; holding", pending.Id);
+            pending.DeliveryState = DeliveryState.Held;
+            await _db.SaveChangesAsync(ct);
+            await _auditLog.AppendAsync(
+                pending.CaseId,
+                "message.send_failed",
+                MessageSnapshot.Build(pending, decision, ("exceptionType", ex.GetType().Name)),
+                ct);
+            return;
+        }
+
+        pending.DeliveryState = DeliveryState.Delivered;
+        pending.DeliveredAt = DateTimeOffset.UtcNow;
+        await _db.SaveChangesAsync(ct);
+        await _auditLog.AppendAsync(
+            pending.CaseId,
+            "message.delivered.heated",
+            MessageSnapshot.Build(pending, decision),
+            ct);
+    }
+
     private async Task AcceptAiVersionAsync(Party sender, Message pending, string twilioNumber, CancellationToken ct)
     {
-        if (pending.RephraseResolvedAt is not null) return; // duplicate webhook: already handled
-
         var decision = await _db.ModerationDecisions
             .Where(d => d.MessageId == pending.Id && d.SuggestedRewrite != null && d.SuggestedRewrite != "")
             .FirstOrDefaultAsync(ct);
