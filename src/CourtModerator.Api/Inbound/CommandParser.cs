@@ -9,10 +9,14 @@ public enum InboundKind
 
 public static class CommandParser
 {
+    /// <summary>Exact replies accepted while a rephrase offer is pending.</summary>
+    private static readonly HashSet<string> RephraseOptions = ["1", "2", "3"];
+
     /// <summary>
     /// Reserved keywords (HELP, STOP; case-insensitive) are commands and are never relayed.
-    /// Any other body is a rephrase reply when the sender is awaiting a rephrase action,
-    /// otherwise a new message.
+    /// While the sender has a pending rephrase offer, only an exact (trimmed) "1", "2" or "3"
+    /// is a rephrase reply; any other text is a new message and is moderated normally, so a
+    /// pending offer can never swallow a real message.
     /// </summary>
     public static InboundKind Classify(string body, bool hasPendingForSender)
     {
@@ -23,6 +27,8 @@ public static class CommandParser
             return InboundKind.Command;
         }
 
-        return hasPendingForSender ? InboundKind.RephraseReply : InboundKind.NewMessage;
+        return hasPendingForSender && RephraseOptions.Contains(text)
+            ? InboundKind.RephraseReply
+            : InboundKind.NewMessage;
     }
 }

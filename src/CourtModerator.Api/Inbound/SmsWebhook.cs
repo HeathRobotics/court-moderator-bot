@@ -174,7 +174,18 @@ public static class SmsWebhook
         };
 
         db.Messages.Add(message);
+
+        // New text while an offer is pending abandons the offer; the text is moderated as normal.
+        if (pending is not null)
+            pending.RephraseResolvedAt = DateTimeOffset.UtcNow;
+
         await db.SaveChangesAsync(ct);
+
+        if (pending is not null)
+        {
+            await auditLog.AppendAsync(route.Case.Id, "rephrase.abandoned",
+                new { messageId = pending.Id, supersededByMessageId = message.Id, MessageSid = messageSid }, ct);
+        }
 
         // ── 6. Enqueue relay job ─────────────────────────────────────────
         await relayQueue.EnqueueAsync(new RelayJob(message.Id), ct);

@@ -15,9 +15,22 @@ public sealed class CommandParserTests
         Assert.Equal(InboundKind.Command, CommandParser.Classify(body, hasPendingForSender: true));
     }
 
-    [Fact]
-    public void ReplyWithPendingIsRephraseReply()
-        => Assert.Equal(InboundKind.RephraseReply, CommandParser.Classify("2", hasPendingForSender: true));
+    [Theory]
+    [InlineData("1")]
+    [InlineData("2")]
+    [InlineData("3")]
+    [InlineData(" 2 ")]
+    public void ExactOptionWithPendingIsRephraseReply(string body)
+        => Assert.Equal(InboundKind.RephraseReply, CommandParser.Classify(body, hasPendingForSender: true));
+
+    [Theory]
+    [InlineData("we're at the ER with Sam")]
+    [InlineData("2 please")]
+    [InlineData("12")]
+    [InlineData("4")]
+    [InlineData("")]
+    public void OtherTextWithPendingIsNewMessage(string body)
+        => Assert.Equal(InboundKind.NewMessage, CommandParser.Classify(body, hasPendingForSender: true));
 
     [Fact]
     public void ReplyWithoutPendingIsNewMessage()

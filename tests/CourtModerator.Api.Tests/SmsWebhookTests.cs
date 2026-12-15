@@ -559,4 +559,30 @@ public sealed class SmsWebhookTests : IAsyncLifetime
         Assert.Equal(0, await db.Messages.CountAsync());
         Assert.Empty(factory.Queue.Jobs);
     }
+
+    [Fact]
+    public async Task NewTextWhilePendingIsModeratedAsANewMessage()
+    {
+        var pendingId = await SeedPendingAsync();
+        var client = _factory.CreateClient();
+
+        var response = await client.SendAsync(_factory.BuildRequest(
+            _factory.PartyAPhone, _factory.TwilioNumber, "we're at the ER with Sam", "SM_er_01"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await using var db = CreateDbContext();
+        var created = await db.Messages.SingleAsync(m => m.ProviderMessageSid == "SM_er_01");
+        Assert.Equal("we're at the ER with Sam", created.OriginalText);
+        Assert.Equal(DeliveryState.Received, created.DeliveryState);
+
+        var job = Assert.Single(_factory.Queue.Jobs);
+        Assert.Equal(created.Id, job.MessageId);
+        Assert.Null(job.RephraseReply);
+
+        // The pending offer is abandoned, so a later "2" cannot resurrect it.
+        var pending = await db.Messages.SingleAsync(m => m.Id == pendingId);
+        Assert.NotNull(pending.RephraseResolvedAt);
+        Assert.Empty(await db.AuditEntries.Where(e => e.EventType == "rephrase.reply").ToListAsync());
+        Assert.Single(await db.AuditEntries.Where(e => e.EventType == "rephrase.abandoned").ToListAsync());
+    }
 }
