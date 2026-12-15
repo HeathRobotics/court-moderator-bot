@@ -1,4 +1,5 @@
 using CourtModerator.Api.Data;
+using CourtModerator.Api.Floor;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -9,6 +10,8 @@ var connectionString = builder.Configuration["ConnectionStrings:DefaultConnectio
 
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(connectionString));
+
+builder.Services.AddScoped<IAuditLog, HashChainAuditLog>();
 
 var app = builder.Build();
 

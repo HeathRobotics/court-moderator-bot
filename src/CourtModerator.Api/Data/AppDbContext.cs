@@ -1,4 +1,5 @@
 using CourtModerator.Api.Domain;
+using CourtModerator.Api.Floor;
 using Microsoft.EntityFrameworkCore;
 
 namespace CourtModerator.Api.Data;
@@ -12,6 +13,7 @@ public class AppDbContext : DbContext
     public DbSet<CaseNumber> CaseNumbers => Set<CaseNumber>();
     public DbSet<Message> Messages => Set<Message>();
     public DbSet<ModerationDecision> ModerationDecisions => Set<ModerationDecision>();
+    public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -73,6 +75,20 @@ public class AppDbContext : DbContext
             e.HasOne(d => d.Message)
                 .WithMany()
                 .HasForeignKey(d => d.MessageId);
+        });
+
+        // AuditEntry — append-only; Seq is the primary key (monotonic long)
+        modelBuilder.Entity<AuditEntry>(e =>
+        {
+            e.HasKey(a => a.Seq);
+            e.Property(a => a.Seq).ValueGeneratedNever();
+            e.Property(a => a.CaseId).IsRequired();
+            e.Property(a => a.EventType).IsRequired();
+            e.Property(a => a.PayloadJson).IsRequired();
+            e.Property(a => a.PrevHash).IsRequired();
+            e.Property(a => a.Hash).IsRequired();
+            e.Property(a => a.CreatedAt).IsRequired();
+            e.HasIndex(a => a.CaseId);
         });
     }
 }

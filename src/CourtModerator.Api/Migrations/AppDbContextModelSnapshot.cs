@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261215023649_InitialCreate";
+    public override string LastMigrationId => "20261215024155_AddAuditFloor";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -197,6 +197,40 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("CaseId");
 
                 b.ToTable("Parties");
+            });
+
+        modelBuilder.Entity("CourtModerator.Api.Floor.AuditEntry", b =>
+            {
+                b.Property<long>("Seq")
+                    .HasColumnType("bigint");
+
+                b.Property<Guid>("CaseId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<string>("EventType")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("Hash")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("PayloadJson")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("PrevHash")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.HasKey("Seq");
+
+                b.HasIndex("CaseId");
+
+                b.ToTable("AuditEntries");
             });
 
         modelBuilder.Entity("CourtModerator.Api.Domain.CaseNumber", b =>
