@@ -249,8 +249,8 @@
 
 ## Roadmap (later plans, not in this plan)
 
-- **Plan 2 — Identity & provisioning:** phone-only registration + login with texted 2FA (separate app number), invite the other party, Twilio number search/provision attached to the operator A2P campaign, case creation with the system-fixed floor.
-- **Plan 3 — User SPA:** React + TS portal (message history by authorship/tier, config knobs above the floor, evidence export).
+- **Plan 2 — Identity & provisioning:** phone-only registration + login with texted 2FA (separate app number), invite the other party, Twilio number search/provision attached to the operator A2P campaign, case creation with the system-fixed floor, and the **dual-consent config-change flow** (a proposed change stays pending until both parties confirm; either may reject; proposals + approvals recorded to the floor).
+- **Plan 3 — User SPA:** React + TS portal (message history by authorship/tier, config knobs above the floor — edits go through dual-consent, evidence export).
 - **Plan 4 — Admin portal:** case oversight, held-message review queue, number management, moderation audit, floor verification/export.
 
 ## Self-Review

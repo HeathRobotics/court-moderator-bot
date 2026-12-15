@@ -48,8 +48,16 @@ down by brute force, and neither has to see the other's real phone number.
 - A user can **pick a phone number** in or near their area code at setup
   (Twilio number search + provision).
 - A **user SPA** and a separate **admin portal**.
-- A texted **`help` / config menu**: a user can see and change their config
-  over SMS without the app.
+- A texted **`help` / config menu**: a user can see their config over SMS
+  without the app, and request changes (subject to the dual-consent rule
+  below).
+- **Config changes require both parties' confirmation.** Once both parties
+  are established (both registered and joined the case), any change to a
+  case/shared setting must be confirmed by **both** parties before it takes
+  effect; a proposed change stays pending until the other party approves, and
+  either party can reject it. Before the second party has joined, the inviter
+  may set the initial configuration unilaterally (there is no one yet to
+  approve).
 - Gentle reminders to stay focused on the still-relevant matters (support,
   alimony, children).
 - Hosted in the user's **Azure** subscription; secrets in **Azure Key Vault**.
@@ -94,6 +102,13 @@ down by brute force, and neither has to see the other's real phone number.
     it.
   - **Retention:** indefinite by default — through the life of the case and
     after close (my call; revisit if a statutory limit is identified).
+- **Dual-consent config changes.** After both parties are established, a
+  change to any case/shared setting is applied only once **both** parties
+  confirm it. The system records the proposed change, the proposer, and each
+  party's decision; the change is pending (old value in force) until approved,
+  and either party may reject. Config-change proposals and their approvals are
+  themselves recorded to the evidentiary floor. (Pre-second-party, the inviter
+  sets initial config unilaterally.)
 - **Twilio webhook timing.** Twilio expects a fast HTTP response to inbound
   SMS; an inline multi-second LLM call risks timeouts and retries. Moderation
   must run off the webhook's request path (see Architecture).
