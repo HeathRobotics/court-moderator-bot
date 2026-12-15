@@ -69,7 +69,8 @@ public static class SmsWebhook
         }
 
         var twilioSignature = request.Headers["X-Twilio-Signature"].ToString();
-        if (!validator.Validate(requestUrl, postParams, twilioSignature))
+        // The Twilio validator throws on an empty signature rather than returning false.
+        if (string.IsNullOrEmpty(twilioSignature) || !validator.Validate(requestUrl, postParams, twilioSignature))
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }

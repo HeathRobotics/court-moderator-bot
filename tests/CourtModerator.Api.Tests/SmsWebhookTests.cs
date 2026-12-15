@@ -290,6 +290,23 @@ public sealed class SmsWebhookTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task RejectsMissingSignatureWithForbidden()
+    {
+        var client = _factory.CreateClient();
+        var form = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["From"] = _factory.PartyAPhone,
+            ["To"] = _factory.TwilioNumber,
+            ["Body"] = "Hello",
+            ["MessageSid"] = "SM_no_sig_test",
+        });
+
+        var response = await client.PostAsync("/sms/inbound", form);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+
+    [Fact]
     public async Task RejectsBadSignature()
     {
         var client = _factory.CreateClient();
