@@ -125,6 +125,23 @@ public sealed class RephraseHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task AcceptAiVersionSnapshotHoldsBothTextsAndOriginalTier()
+    {
+        var (sender, pending) = await LoadAsync();
+        await Handler().HandleAsync(sender, pending, "2", CancellationToken.None);
+
+        var entries = new List<AuditEntry>();
+        await foreach (var e in _audit.ReadAsync(_caseId, CancellationToken.None)) entries.Add(e);
+        var p = SnapshotAssert.Snapshot(Assert.Single(entries, e => e.EventType == "message.delivered.ai"));
+        Assert.Equal(Original, p.Str("originalText"));
+        Assert.Equal(Rewrite, p.Str("finalText"));
+        Assert.Equal("Ai", p.Str("authorship"));
+        Assert.Equal("Heated", p.Str("originalTier"));
+        Assert.Equal("Delivered", p.Str("deliveryState"));
+        Assert.NotNull(p.Str("deliveredAt"));
+    }
+
+    [Fact]
     public async Task AcceptAiVersionIsIdempotent()
     {
         var (sender, pending) = await LoadAsync();

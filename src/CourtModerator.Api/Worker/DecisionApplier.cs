@@ -20,6 +20,9 @@ namespace CourtModerator.Api.Worker;
 /// </summary>
 public sealed class DecisionApplier
 {
+    /// <summary>Model recorded on each <see cref="ModerationDecision"/>.</summary>
+    public const string ModelId = "claude-opus-4-8";
+
     private readonly AppDbContext _db;
     private readonly IModerator _moderator;
     private readonly ISmsSender _smsSender;
@@ -121,7 +124,8 @@ public sealed class DecisionApplier
             await _auditLog.AppendAsync(
                 @case.Id,
                 "message.held",
-                new { messageId, reason = "moderator_exception", exceptionType = ex.GetType().Name },
+                MessageSnapshot.Build(message, null,
+                    ("reason", "moderator_exception"), ("exceptionType", ex.GetType().Name)),
                 ct);
             return;
         }
@@ -135,7 +139,7 @@ public sealed class DecisionApplier
             Relevant = result.Relevant,
             Rationale = result.Rationale,
             SuggestedRewrite = result.SuggestedRewrite,
-            ModelId = "claude-opus-4-8",
+            ModelId = ModelId,
             RawJson = JsonSerializer.Serialize(result),
             CreatedAt = DateTimeOffset.UtcNow
         };
@@ -146,30 +150,31 @@ public sealed class DecisionApplier
         switch (result.Tier)
         {
             case MessageTier.Clean:
-                await ApplyCleanAsync(message, @case.Id, twilioNumber, recipientParty, ct);
+                await ApplyCleanAsync(message, decision, @case.Id, twilioNumber, recipientParty, ct);
                 break;
 
             case MessageTier.Heated:
-                await ApplyHeatedAsync(message, twilioNumber, senderParty, result.SuggestedRewrite, ct);
+                await ApplyHeatedAsync(message, decision, @case.Id, twilioNumber, senderParty, ct);
                 break;
 
             case MessageTier.Abusive:
             case MessageTier.OffTopic:
-                await ApplyBlockedAsync(message, @case.Id, twilioNumber, senderParty, result.SuggestedRewrite, ct);
+                await ApplyBlockedAsync(message, decision, @case.Id, twilioNumber, senderParty, ct);
                 break;
 
             case MessageTier.Crisis:
-                await ApplyCrisisAsync(message, @case.Id, twilioNumber, senderParty, ct);
+                await ApplyCrisisAsync(message, decision, @case.Id, twilioNumber, senderParty, ct);
                 break;
         }
     }
 
     // -------------------------------------------------------------------------
-    // Per-tier handlers
+    // Per-tier handlers. Every floor event carries a full MessageSnapshot.
     // -------------------------------------------------------------------------
 
     private async Task ApplyCleanAsync(
         Message message,
+        ModerationDecision decision,
         Guid caseId,
         string twilioNumber,
         Party? recipientParty,
@@ -193,7 +198,7 @@ public sealed class DecisionApplier
                 await _auditLog.AppendAsync(
                     caseId,
                     "message.send_failed",
-                    new { messageId = message.Id, exceptionType = ex.GetType().Name },
+                    MessageSnapshot.Build(message, decision, ("exceptionType", ex.GetType().Name)),
                     ct);
                 return;
             }
@@ -203,39 +208,34 @@ public sealed class DecisionApplier
         message.DeliveredAt = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(ct);
 
-        await _auditLog.AppendAsync(
-            caseId,
-            "message.delivered",
-            new { messageId = message.Id },
-            ct);
+        await _auditLog.AppendAsync(caseId, "message.delivered", MessageSnapshot.Build(message, decision), ct);
     }
 
     private async Task ApplyHeatedAsync(
         Message message,
+        ModerationDecision decision,
+        Guid caseId,
         string twilioNumber,
         Party senderParty,
-        string? suggestedRewrite,
         CancellationToken ct)
     {
         message.DeliveryState = DeliveryState.PendingRephrase;
 
         await _db.SaveChangesAsync(ct);
 
-        await _smsSender.SendAsync(
-            twilioNumber,
-            senderParty.PhoneE164,
-            SmsCopy.RephraseOffer(suggestedRewrite),
-            ct);
+        // Evidentiary floor first: the heated original is recorded before the offer goes out.
+        await _auditLog.AppendAsync(caseId, "message.heated", MessageSnapshot.Build(message, decision), ct);
 
-        // No audit entry for Heated — no delivery event yet; Task 9 will handle re-send.
+        await NotifySenderAsync(message.Id, twilioNumber, senderParty,
+            SmsCopy.RephraseOffer(decision.SuggestedRewrite), ct);
     }
 
     private async Task ApplyBlockedAsync(
         Message message,
+        ModerationDecision decision,
         Guid caseId,
         string twilioNumber,
         Party senderParty,
-        string? suggestedRewrite,
         CancellationToken ct)
     {
         message.DeliveryState = DeliveryState.Blocked;
@@ -243,17 +243,15 @@ public sealed class DecisionApplier
         await _db.SaveChangesAsync(ct);
 
         // Evidentiary floor first: the record must exist before any notification.
-        await _auditLog.AppendAsync(
-            caseId,
-            "message.blocked",
-            new { messageId = message.Id, tier = message.Tier?.ToString() },
-            ct);
+        await _auditLog.AppendAsync(caseId, "message.blocked", MessageSnapshot.Build(message, decision), ct);
 
-        await NotifySenderAsync(message.Id, twilioNumber, senderParty, SmsCopy.BlockedRephrase(suggestedRewrite), ct);
+        await NotifySenderAsync(message.Id, twilioNumber, senderParty,
+            SmsCopy.BlockedRephrase(decision.SuggestedRewrite), ct);
     }
 
     private async Task ApplyCrisisAsync(
         Message message,
+        ModerationDecision decision,
         Guid caseId,
         string twilioNumber,
         Party senderParty,
@@ -264,11 +262,7 @@ public sealed class DecisionApplier
         await _db.SaveChangesAsync(ct);
 
         // Evidentiary floor first: the record must exist before any notification.
-        await _auditLog.AppendAsync(
-            caseId,
-            "message.crisis",
-            new { messageId = message.Id },
-            ct);
+        await _auditLog.AppendAsync(caseId, "message.crisis", MessageSnapshot.Build(message, decision), ct);
 
         await NotifySenderAsync(message.Id, twilioNumber, senderParty, SmsCopy.CrisisResources, ct);
     }

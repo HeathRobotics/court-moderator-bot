@@ -370,6 +370,103 @@ public sealed class DecisionApplierTests : IDisposable
     }
 
     // -------------------------------------------------------------------------
+    // C1: floor events carry full evidence snapshots
+    // -------------------------------------------------------------------------
+
+    private async Task<AuditEntry> SingleEventAsync(string type)
+        => Assert.Single(await AuditEntriesAsync(), e => e.EventType == type);
+
+    [Fact]
+    public async Task BlockedSnapshotHoldsTheEvidence()
+    {
+        var moderator = new FakeModerator(_ =>
+            new ModerationResult(MessageTier.Abusive, true, "Personal attack", "Please rephrase politely."));
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        var p = SnapshotAssert.Snapshot(await SingleEventAsync("message.blocked"));
+        Assert.Equal(OriginalText, p.Str("originalText"));
+        Assert.Equal(MessageId.ToString(), p.Str("messageId"));
+        Assert.Equal(CaseId.ToString(), p.Str("caseId"));
+        Assert.Equal(PartyAId.ToString(), p.Str("fromPartyId"));
+        Assert.Equal(PartyBId.ToString(), p.Str("toPartyId"));
+        Assert.Equal("Abusive", p.Str("tier"));
+        Assert.Equal("Personal attack", p.Str("rationale"));
+        Assert.Equal("Please rephrase politely.", p.Str("suggestedRewrite"));
+        Assert.Equal("User", p.Str("authorship"));
+        Assert.Equal("Blocked", p.Str("deliveryState"));
+        Assert.False(string.IsNullOrEmpty(p.Str("modelId")));
+        Assert.Null(p.Str("finalText"));
+        Assert.Null(p.Str("deliveredAt"));
+    }
+
+    [Fact]
+    public async Task CrisisSnapshotHoldsOriginalText()
+    {
+        var moderator = new FakeModerator(_ =>
+            new ModerationResult(MessageTier.Crisis, true, "Threat of harm", null));
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        var p = SnapshotAssert.Snapshot(await SingleEventAsync("message.crisis"));
+        Assert.Equal(OriginalText, p.Str("originalText"));
+        Assert.Equal("Crisis", p.Str("tier"));
+        Assert.Equal("Threat of harm", p.Str("rationale"));
+        Assert.Equal("Blocked", p.Str("deliveryState"));
+    }
+
+    [Fact]
+    public async Task DeliveredSnapshotHoldsFinalTextAndTimestamp()
+    {
+        var moderator = new FakeModerator(_ => new ModerationResult(MessageTier.Clean, true, "Fine", null));
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        var p = SnapshotAssert.Snapshot(await SingleEventAsync("message.delivered"));
+        Assert.Equal(OriginalText, p.Str("finalText"));
+        Assert.Equal("Delivered", p.Str("deliveryState"));
+        Assert.NotNull(p.Str("deliveredAt"));
+        Assert.True(p.GetProperty("relevant").GetBoolean());
+    }
+
+    [Fact]
+    public async Task HeldSnapshotHoldsOriginalTextAndReason()
+    {
+        var moderator = new FakeModerator(_ => throw new InvalidOperationException("down"));
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        var p = SnapshotAssert.Snapshot(await SingleEventAsync("message.held"));
+        Assert.Equal(OriginalText, p.Str("originalText"));
+        Assert.Equal("Held", p.Str("deliveryState"));
+        Assert.Equal("moderator_exception", p.Str("reason"));
+        Assert.Null(p.Str("tier"));
+    }
+
+    [Fact]
+    public async Task SendFailedSnapshotHoldsOriginalText()
+    {
+        _smsSender.ThrowOnSend = new InvalidOperationException("Twilio down");
+        var moderator = new FakeModerator(_ => new ModerationResult(MessageTier.Clean, true, "Fine", null));
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        var p = SnapshotAssert.Snapshot(await SingleEventAsync("message.send_failed"));
+        Assert.Equal(OriginalText, p.Str("originalText"));
+        Assert.Equal("Held", p.Str("deliveryState"));
+        Assert.Equal("InvalidOperationException", p.Str("exceptionType"));
+    }
+
+    [Fact]
+    public async Task HeatedOfferIsRecordedOnTheFloorBeforeTheOffer()
+    {
+        var moderator = new FakeModerator(_ =>
+            new ModerationResult(MessageTier.Heated, true, "Accusatory tone", "Calmer version"));
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        var p = SnapshotAssert.Snapshot(await SingleEventAsync("message.heated"));
+        Assert.Equal(OriginalText, p.Str("originalText"));
+        Assert.Equal("Heated", p.Str("tier"));
+        Assert.Equal("Calmer version", p.Str("suggestedRewrite"));
+        Assert.Equal("PendingRephrase", p.Str("deliveryState"));
+    }
+
+    // -------------------------------------------------------------------------
     // IDisposable
     // -------------------------------------------------------------------------
     public void Dispose()

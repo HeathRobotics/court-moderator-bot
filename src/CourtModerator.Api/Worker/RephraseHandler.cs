@@ -57,12 +57,12 @@ public sealed class RephraseHandler
     {
         if (pending.RephraseResolvedAt is not null) return; // duplicate webhook: already handled
 
-        var rewrite = await _db.ModerationDecisions
+        var decision = await _db.ModerationDecisions
             .Where(d => d.MessageId == pending.Id && d.SuggestedRewrite != null && d.SuggestedRewrite != "")
-            .Select(d => d.SuggestedRewrite)
             .FirstOrDefaultAsync(ct);
+        var rewrite = decision?.SuggestedRewrite;
         var recipient = await _db.Parties.SingleOrDefaultAsync(p => p.Id == pending.ToPartyId, ct);
-        if (rewrite is null || recipient is null) return;
+        if (decision is null || rewrite is null || recipient is null) return;
 
         pending.FinalText = rewrite;
         pending.Authorship = Authorship.Ai;
@@ -80,7 +80,8 @@ public sealed class RephraseHandler
             await _auditLog.AppendAsync(
                 pending.CaseId,
                 "message.send_failed",
-                new { messageId = pending.Id, exceptionType = ex.GetType().Name },
+                MessageSnapshot.Build(pending, decision,
+                    ("originalTier", pending.Tier?.ToString()), ("exceptionType", ex.GetType().Name)),
                 ct);
             return;
         }
@@ -91,7 +92,7 @@ public sealed class RephraseHandler
         await _auditLog.AppendAsync(
             pending.CaseId,
             "message.delivered.ai",
-            new { messageId = pending.Id },
+            MessageSnapshot.Build(pending, decision, ("originalTier", pending.Tier?.ToString())),
             ct);
     }
 }
