@@ -44,6 +44,13 @@ down by brute force, and neither has to see the other's real phone number.
   decision **A** from brainstorming.
 - Phone-only identity: **registration and login by phone number + a 2FA code**
   texted to that number. No email/password login anywhere.
+- **Multiple cases per user.** A user's identity is their phone number, and
+  that one identity can belong to **many cases** (e.g. Alice has a case with
+  you and a separate case with Ryan). Each case has its **own** Twilio number,
+  distinct from every other case's. After authenticating, a user who is in
+  more than one case **selects which case** to view/configure. A user is
+  represented as a separate party membership within each case; the two parties
+  within any single case still have distinct phone numbers.
 - A user can **invite the other party** to their case.
 - A user can **pick a phone number** in or near their area code at setup
   (Twilio number search + provision).
