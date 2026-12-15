@@ -1,5 +1,6 @@
 namespace CourtModerator.Api.Tests;
 
+[Collection(WebHostCollection.Name)]
 public class HealthEndpointTests
 {
     [Fact]

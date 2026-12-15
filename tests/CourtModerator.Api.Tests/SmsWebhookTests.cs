@@ -261,6 +261,7 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
 // ───────────────────────────────────────────────────────────────────────────
 // Tests
 // ───────────────────────────────────────────────────────────────────────────
+[Collection(WebHostCollection.Name)]
 public sealed class SmsWebhookTests : IAsyncLifetime
 {
     private readonly SmsWebhookFactory _factory = new SmsWebhookFactory();

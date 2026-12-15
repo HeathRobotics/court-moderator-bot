@@ -15,6 +15,7 @@ internal sealed class EnvironmentFactory(string environment, Dictionary<string, 
     }
 }
 
+[Collection(WebHostCollection.Name)]
 public sealed class StartupSecretsTests
 {
     private static Dictionary<string, string?> AllSecrets() => new()
@@ -34,9 +35,12 @@ public sealed class StartupSecretsTests
         settings[missingKey] = string.Empty;
         using var factory = new EnvironmentFactory("Production", settings);
 
-        var ex = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+        Exception? ex = null;
+        try { factory.CreateClient(); } catch (Exception e) { ex = e; }
 
-        Assert.Contains(missingKey, Flatten(ex));
+        Assert.True(ex is not null, $"Host started in Production without {missingKey}");
+        var detail = Flatten(ex);
+        Assert.True(detail.Contains(missingKey), $"Startup failed for an unexpected reason: {detail}");
     }
 
     [Fact]
