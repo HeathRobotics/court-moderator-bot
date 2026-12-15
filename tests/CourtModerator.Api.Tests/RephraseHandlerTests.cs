@@ -1,6 +1,7 @@
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Domain;
 using CourtModerator.Api.Floor;
+using CourtModerator.Api.Moderation;
 using CourtModerator.Api.Tests.Fakes;
 using CourtModerator.Api.Worker;
 using Microsoft.Data.Sqlite;
@@ -80,7 +81,15 @@ public sealed class RephraseHandlerTests : IDisposable
         _connection.Dispose();
     }
 
-    private RephraseHandler Handler() => new(_db, _sms, _audit, NullLogger<RephraseHandler>.Instance);
+    private RephraseHandler Handler(IModerator? moderator = null) =>
+        new(_db, _sms, _audit, moderator ?? new FakeModerator(), NullLogger<RephraseHandler>.Instance);
+
+    private async Task<List<AuditEntry>> AuditAsync()
+    {
+        var list = new List<AuditEntry>();
+        await foreach (var e in _audit.ReadAsync(_caseId, CancellationToken.None)) list.Add(e);
+        return list;
+    }
 
     private async Task<(Party sender, Message pending)> LoadAsync()
     {
@@ -193,4 +202,86 @@ public sealed class RephraseHandlerTests : IDisposable
         Assert.Equal(DeliveryState.PendingRephrase, m.DeliveryState);
         Assert.Null(m.RephraseResolvedAt);
     }
+
+    // -------------------------------------------------------------------------
+    // I5: the AI rewrite is moderated before it is delivered
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task RewriteIsModeratedBeforeDelivery()
+    {
+        ModerationRequest? seen = null;
+        var moderator = new FakeModerator(r =>
+        {
+            seen = r;
+            return new ModerationResult(MessageTier.Clean, true, "ok", null);
+        });
+        var (sender, pending) = await LoadAsync();
+
+        await Handler(moderator).HandleAsync(sender, pending, "2", CancellationToken.None);
+
+        Assert.NotNull(seen);
+        Assert.Equal(Rewrite, seen!.Text);
+        Assert.Equal(RecipientPhone, Assert.Single(_sms.Sent).To);
+    }
+
+    public static TheoryData<MessageTier, bool> FailingRulings => new()
+    {
+        { MessageTier.Heated, true },
+        { MessageTier.Abusive, true },
+        { MessageTier.OffTopic, false },
+        { MessageTier.Crisis, true },
+        { MessageTier.Clean, false },
+    };
+
+    [Theory]
+    [MemberData(nameof(FailingRulings))]
+    public async Task RewriteFailingModerationIsHeldNotSent(MessageTier tier, bool relevant)
+    {
+        var moderator = new FakeModerator(_ => new ModerationResult(tier, relevant, "rewrite judged", null));
+        var (sender, pending) = await LoadAsync();
+
+        await Handler(moderator).HandleAsync(sender, pending, "2", CancellationToken.None);
+
+        var sent = Assert.Single(_sms.Sent);
+        Assert.Equal(SenderPhone, sent.To);
+        Assert.Equal(SmsCopy.RewriteNotSent, sent.Body);
+
+        var m = await ReloadAsync();
+        Assert.Equal(DeliveryState.Held, m.DeliveryState);
+        Assert.Null(m.DeliveredAt);
+        Assert.NotNull(m.RephraseResolvedAt);
+
+        var entries = await AuditAsync();
+        Assert.DoesNotContain(entries, e => e.EventType == "message.delivered.ai");
+        var p = SnapshotAssert.Snapshot(Assert.Single(entries, e => e.EventType == "message.held"));
+        Assert.Equal("rewrite_failed_moderation", p.Str("reason"));
+        Assert.Equal(Original, p.Str("originalText"));
+        Assert.Equal(Rewrite, p.Str("suggestedRewrite"));
+        // The recorded tier is the effective one (irrelevant Clean/Heated count as OffTopic).
+        var effective = !relevant && tier is MessageTier.Clean or MessageTier.Heated ? MessageTier.OffTopic : tier;
+        Assert.Equal(effective.ToString(), p.Str("rewriteTier"));
+    }
+
+    [Fact]
+    public async Task RewriteModeratorExceptionFailsClosed()
+    {
+        var moderator = new FakeModerator(_ => throw new InvalidOperationException("API down"));
+        var (sender, pending) = await LoadAsync();
+
+        await Handler(moderator).HandleAsync(sender, pending, "2", CancellationToken.None);
+
+        var sent = Assert.Single(_sms.Sent);
+        Assert.Equal(SenderPhone, sent.To);
+        Assert.Equal(SmsCopy.RewriteNotSent, sent.Body);
+        Assert.Equal(DeliveryState.Held, (await ReloadAsync()).DeliveryState);
+
+        var p = SnapshotAssert.Snapshot(Assert.Single(await AuditAsync(), e => e.EventType == "message.held"));
+        Assert.Equal("rewrite_moderator_exception", p.Str("reason"));
+        Assert.Equal("InvalidOperationException", p.Str("exceptionType"));
+    }
+
+    [Fact]
+    public void RewriteNotSentCopy()
+        => Assert.Equal("The suggested version could not be sent. Please write your own message.", SmsCopy.RewriteNotSent);
 }

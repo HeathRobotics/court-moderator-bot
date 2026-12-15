@@ -16,6 +16,10 @@ public static class SmsCopy
     public const string RephraseOptions =
         "Reply 1 to write your own message, or 2 to send the suggested version.";
 
+    /// <summary>Sent to the sender when the suggested version fails its own moderation check.</summary>
+    public const string RewriteNotSent =
+        "The suggested version could not be sent. Please write your own message.";
+
     public const string WriteYourOwn = "OK \u2014 send your rewritten message now.";
 
     public const string HelpMenu =
