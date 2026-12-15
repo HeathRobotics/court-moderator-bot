@@ -209,6 +209,15 @@ product scope and needs an explicit yes before it enters the build:
   what matters.
 - **Quiet hours.** Per-user windows where non-urgent messages are held until
   morning.
+- **Channel-exclusivity guidance (recommended).** The tool only protects
+  someone if the other party can't bypass it. Recommend — in onboarding, the
+  texted `help` menu, and the SPA — that a user who is being abused **block
+  the other party's personal number on their own phone** and route all
+  contact through the case number, so every message passes through moderation.
+  This is advisory content (the block happens on the user's own device,
+  outside this system), ideally a one-time onboarding step with iOS/Android
+  "how to block a number" instructions for the protected party. Surfaces:
+  Plan 3 SPA onboarding + the `help` menu copy (Task 9 `SmsCopy.HelpMenu`).
 
 ## What's left to the builder
 
