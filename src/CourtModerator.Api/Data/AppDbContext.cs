@@ -1,0 +1,78 @@
+using CourtModerator.Api.Domain;
+using Microsoft.EntityFrameworkCore;
+
+namespace CourtModerator.Api.Data;
+
+public class AppDbContext : DbContext
+{
+    public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
+
+    public DbSet<Case> Cases => Set<Case>();
+    public DbSet<Party> Parties => Set<Party>();
+    public DbSet<CaseNumber> CaseNumbers => Set<CaseNumber>();
+    public DbSet<Message> Messages => Set<Message>();
+    public DbSet<ModerationDecision> ModerationDecisions => Set<ModerationDecision>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        base.OnModelCreating(modelBuilder);
+
+        // Case
+        modelBuilder.Entity<Case>(e =>
+        {
+            e.HasKey(c => c.Id);
+            e.Property(c => c.Status).HasConversion<string>();
+            e.HasMany(c => c.Parties)
+                .WithOne(p => p.Case)
+                .HasForeignKey(p => p.CaseId);
+            e.HasOne(c => c.Number)
+                .WithOne(n => n.Case)
+                .HasForeignKey<CaseNumber>(n => n.CaseId);
+        });
+
+        // Party
+        modelBuilder.Entity<Party>(e =>
+        {
+            e.HasKey(p => p.Id);
+            e.Property(p => p.Role).HasConversion<string>();
+        });
+
+        // CaseNumber — unique index on TwilioNumberE164
+        modelBuilder.Entity<CaseNumber>(e =>
+        {
+            e.HasKey(n => n.Id);
+            e.HasIndex(n => n.TwilioNumberE164).IsUnique();
+        });
+
+        // Message — filtered unique index on ProviderMessageSid (non-null only)
+        modelBuilder.Entity<Message>(e =>
+        {
+            e.HasKey(m => m.Id);
+            e.Property(m => m.Authorship).HasConversion<string>();
+            e.Property(m => m.Tier).HasConversion<string>();
+            e.Property(m => m.DeliveryState).HasConversion<string>();
+            e.HasIndex(m => m.ProviderMessageSid)
+                .IsUnique()
+                .HasFilter("[ProviderMessageSid] IS NOT NULL");
+            e.HasOne(m => m.FromParty)
+                .WithMany()
+                .HasForeignKey(m => m.FromPartyId)
+                .OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(m => m.ToParty)
+                .WithMany()
+                .HasForeignKey(m => m.ToPartyId)
+                .OnDelete(DeleteBehavior.Restrict)
+                .IsRequired(false);
+        });
+
+        // ModerationDecision
+        modelBuilder.Entity<ModerationDecision>(e =>
+        {
+            e.HasKey(d => d.Id);
+            e.Property(d => d.Tier).HasConversion<string>();
+            e.HasOne(d => d.Message)
+                .WithMany()
+                .HasForeignKey(d => d.MessageId);
+        });
+    }
+}
