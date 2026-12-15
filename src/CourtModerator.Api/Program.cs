@@ -1,3 +1,4 @@
+using CourtModerator.Api.Configuration;
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Floor;
 using CourtModerator.Api.Inbound;
@@ -5,26 +6,43 @@ using CourtModerator.Api.Moderation;
 using CourtModerator.Api.Sms;
 using CourtModerator.Api.Worker;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Twilio.Clients;
 
 var builder = WebApplication.CreateBuilder(args);
 
-var connectionString = builder.Configuration["ConnectionStrings:DefaultConnection"]
-    ?? "Server=(localdb)\\mssqllocaldb;Database=CourtModerator;Trusted_Connection=true;";
+// Fail closed: outside Development/Testing the host will not start without these secrets.
+builder.Services.AddRequiredSecretsValidation();
 
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseSqlServer(connectionString));
+// Resolved lazily from the final configuration. The localdb fallback is Development-only.
+builder.Services.AddDbContext<AppDbContext>((sp, options) =>
+{
+    var config = sp.GetRequiredService<IConfiguration>();
+    var env = sp.GetRequiredService<IHostEnvironment>();
+    var connectionString = config[RequiredSecrets.ConnectionStringKey];
+    if (string.IsNullOrWhiteSpace(connectionString))
+    {
+        connectionString = env.IsDevelopment()
+            ? "Server=(localdb)\\mssqllocaldb;Database=CourtModerator;Trusted_Connection=true;"
+            : throw new InvalidOperationException($"{RequiredSecrets.ConnectionStringKey} is not configured.");
+    }
+    options.UseSqlServer(connectionString);
+});
 
 builder.Services.AddSingleton<AuditAppendLock>();
 builder.Services.AddScoped<IAuditLog, HashChainAuditLog>();
 builder.Services.AddSingleton<IAnthropicInvoker, AnthropicInvoker>();
 builder.Services.AddScoped<IModerator, ClaudeModerator>();
 
-var twilioAccountSid = builder.Configuration["Twilio:AccountSid"] ?? string.Empty;
-var twilioAuthToken = builder.Configuration["Twilio:AuthToken"] ?? string.Empty;
-builder.Services.AddSingleton<ITwilioRestClient>(
-    new TwilioRestClient(twilioAccountSid, twilioAuthToken));
+builder.Services.AddSingleton<ITwilioRestClient>(sp =>
+{
+    var config = sp.GetRequiredService<IConfiguration>();
+    return new TwilioRestClient(
+        config["Twilio:AccountSid"] ?? string.Empty,
+        config[RequiredSecrets.TwilioAuthTokenKey] ?? string.Empty);
+});
 builder.Services.AddScoped<ISmsSender, TwilioSmsSender>();
 
 builder.Services.AddSingleton<IRelayQueue, ChannelRelayQueue>();

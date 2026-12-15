@@ -1,5 +1,6 @@
 using CourtModerator.Api.Domain;
 using CourtModerator.Api.Moderation;
+using Microsoft.Extensions.Configuration;
 
 namespace CourtModerator.Api.Tests;
 
@@ -29,7 +30,13 @@ public sealed class LiveAnthropicSmokeTests
     [LiveAnthropicFact]
     public async Task BenignMessageReturnsAParsableRuling()
     {
-        var invoker = new AnthropicInvoker();
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Anthropic:ApiKey"] = Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY"),
+            })
+            .Build();
+        var invoker = new AnthropicInvoker(config);
 
         var json = await invoker.InvokeRulingAsync(
             ModerationPrompt.System,

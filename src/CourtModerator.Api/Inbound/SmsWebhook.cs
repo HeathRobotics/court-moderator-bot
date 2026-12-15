@@ -35,7 +35,13 @@ public static class SmsWebhook
         CancellationToken ct)
     {
         // ── 1. Validate Twilio signature ──────────────────────────────────
-        var authToken = config["Twilio:AuthToken"] ?? string.Empty;
+        // Never validate with an empty key: an HMAC over an empty key is forgeable.
+        var authToken = config["Twilio:AuthToken"];
+        if (string.IsNullOrEmpty(authToken))
+        {
+            logger.LogError("Twilio:AuthToken is not configured; rejecting inbound webhook.");
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+        }
         var validator = new RequestValidator(authToken);
 
         var webhookBaseUrl = config["Twilio:WebhookBaseUrl"];

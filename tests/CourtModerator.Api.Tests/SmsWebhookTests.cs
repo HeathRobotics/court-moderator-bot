@@ -68,7 +68,8 @@ internal sealed class FailingSaveInterceptor : Microsoft.EntityFrameworkCore.Dia
 internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDisposable
 {
     private readonly SqliteConnection _connection;
-    private const string TestAuthToken = "test-auth-token-00000000000000000000";
+    private readonly string _authToken;
+    public const string DefaultAuthToken = "test-auth-token-00000000000000000000";
 
     public CapturingRelayQueue Queue { get; } = new CapturingRelayQueue();
     public FailingSaveInterceptor FailingSave { get; } = new();
@@ -81,8 +82,9 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
     public string PartyBPhone { get; } = "+15550002222";
     public string UnknownPhone { get; } = "+15550009999";
 
-    public SmsWebhookFactory()
+    public SmsWebhookFactory(string authToken = DefaultAuthToken)
     {
+        _authToken = authToken;
         _connection = new SqliteConnection("DataSource=:memory:");
         _connection.Open();
     }
@@ -93,7 +95,7 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
         {
             config.AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Twilio:AuthToken"] = TestAuthToken,
+                ["Twilio:AuthToken"] = _authToken,
                 ["Twilio:AccountSid"] = "ACtest00000000000000000000000000000",
                 // Override webhook base URL so signature is computed against http://localhost
                 ["Twilio:WebhookBaseUrl"] = "http://localhost",
@@ -207,7 +209,7 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
         }
 
         using var hmac = new System.Security.Cryptography.HMACSHA1(
-            System.Text.Encoding.UTF8.GetBytes(TestAuthToken));
+            System.Text.Encoding.UTF8.GetBytes(_authToken));
         var hash = hmac.ComputeHash(System.Text.Encoding.UTF8.GetBytes(sb.ToString()));
         return Convert.ToBase64String(hash);
     }
@@ -533,5 +535,23 @@ public sealed class SmsWebhookTests : IAsyncLifetime
             _factory.PartyAPhone, _factory.TwilioNumber, "HELP", "SM_help_transient"));
         Assert.Equal(HttpStatusCode.OK, r.StatusCode);
         Assert.Single(_factory.Sms.Sent);
+    }
+
+    [Fact]
+    public async Task EmptyAuthTokenRejectsEvenCorrectlySignedRequests()
+    {
+        // An empty key makes HMAC signatures trivially forgeable; never validate with it.
+        using var factory = new SmsWebhookFactory(authToken: string.Empty);
+        await factory.SeedAsync();
+        var client = factory.CreateClient();
+
+        var response = await client.SendAsync(factory.BuildRequest(
+            factory.PartyAPhone, factory.TwilioNumber, "forged", "SM_forged_01"));
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        Assert.Equal(0, await db.Messages.CountAsync());
+        Assert.Empty(factory.Queue.Jobs);
     }
 }

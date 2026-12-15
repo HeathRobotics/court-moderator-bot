@@ -1,6 +1,7 @@
 using System.Net.Http;
 using Anthropic;
 using Anthropic.Models.Messages;
+using Microsoft.Extensions.Configuration;
 
 namespace CourtModerator.Api.Moderation;
 
@@ -41,7 +42,20 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
     private static readonly ToolChoice ForceRecordRuling = new(new ToolChoiceTool { Name = "record_ruling" });
 
     // Reuse the client across calls; AnthropicClient is thread-safe.
-    private readonly AnthropicClient _client = new();
+    private readonly AnthropicClient _client;
+
+    /// <summary>
+    /// Builds the client from configuration (Anthropic:ApiKey, e.g. bound from Key Vault).
+    /// When the key is absent (Development only; startup validation rejects it elsewhere) the
+    /// SDK's default credential resolution (ANTHROPIC_API_KEY, ...) is used.
+    /// </summary>
+    public AnthropicInvoker(IConfiguration configuration)
+    {
+        var apiKey = configuration["Anthropic:ApiKey"];
+        _client = string.IsNullOrWhiteSpace(apiKey) ? new AnthropicClient() : new AnthropicClient { ApiKey = apiKey };
+    }
+
+    internal AnthropicClient Client => _client;
 
     private static Tool BuildTool()
     {
