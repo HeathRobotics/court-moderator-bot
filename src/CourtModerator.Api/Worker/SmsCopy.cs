@@ -11,9 +11,7 @@ public static class SmsCopy
     /// The recipient gets NOTHING; only the sender sees this.
     /// </summary>
     public const string CrisisResources =
-        "If you are in danger, call 911. " +
-        "24/7 support: 1-800-799-7233 (National DV Hotline). " +
-        "Text START to 88788 (Crisis Text Line).";
+        "If you are in danger, call 911. National DV Hotline: call 1-800-799-7233 or text START to 88788. Suicide & Crisis Lifeline: call or text 988.";
 
     /// <summary>
     /// Sent to the sender when a Heated message is held for voluntary rephrasing.

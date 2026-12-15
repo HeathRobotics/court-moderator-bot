@@ -6,6 +6,7 @@ using CourtModerator.Api.Tests.Fakes;
 using CourtModerator.Api.Worker;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CourtModerator.Api.Tests;
 
@@ -108,7 +109,7 @@ public sealed class DecisionApplierTests : IDisposable
     }
 
     private DecisionApplier BuildApplier(IModerator moderator)
-        => new DecisionApplier(_db, moderator, _smsSender, _auditLog);
+        => new DecisionApplier(_db, moderator, _smsSender, _auditLog, NullLogger<DecisionApplier>.Instance);
 
     private async Task<Message> ReloadMessageAsync()
     {
@@ -117,11 +118,23 @@ public sealed class DecisionApplierTests : IDisposable
     }
 
     private async Task<List<string>> AuditEventTypesAsync()
+        => (await AuditEntriesAsync()).Select(e => e.EventType).ToList();
+
+    private async Task<List<AuditEntry>> AuditEntriesAsync()
     {
-        var entries = new List<string>();
+        var entries = new List<AuditEntry>();
         await foreach (var e in _auditLog.ReadAsync(CaseId, CancellationToken.None))
-            entries.Add(e.EventType);
+            entries.Add(e);
         return entries;
+    }
+
+    private async Task SetStateAsync(DeliveryState state)
+    {
+        _db.ChangeTracker.Clear();
+        var m = await _db.Messages.SingleAsync(x => x.Id == MessageId);
+        m.DeliveryState = state;
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
     }
 
     // -------------------------------------------------------------------------
@@ -203,6 +216,8 @@ public sealed class DecisionApplierTests : IDisposable
         Assert.Equal(PartyAPhone, sms.To);
         Assert.NotEqual(PartyBPhone, sms.To);
         Assert.Equal(SmsCopy.CrisisResources, sms.Body);
+        Assert.Contains("988", sms.Body);
+        Assert.Contains("88788", sms.Body);
 
         // Message state
         var msg = await ReloadMessageAsync();
@@ -216,7 +231,8 @@ public sealed class DecisionApplierTests : IDisposable
     [Fact]
     public async Task ModeratorFailureHolds()
     {
-        // Arrange: moderator throws
+        // Arrange: message is mid-flow (PendingRephrase), so Held is a real transition
+        await SetStateAsync(DeliveryState.PendingRephrase);
         var moderator = new FakeModerator(_ => throw new InvalidOperationException("Moderator unavailable"));
         var applier = BuildApplier(moderator);
 
@@ -234,6 +250,60 @@ public sealed class DecisionApplierTests : IDisposable
         // Audit
         var events = await AuditEventTypesAsync();
         Assert.Contains("message.held", events);
+
+        var held = await AuditEntriesAsync();
+        var payload = Assert.Single(held, e => e.EventType == "message.held").PayloadJson;
+        Assert.Contains("InvalidOperationException", payload);
+        Assert.Contains("moderator_exception", payload);
+    }
+
+    [Fact]
+    public async Task ModeratorCancellationPropagates()
+    {
+        var moderator = new FakeModerator(_ => throw new OperationCanceledException());
+        var applier = BuildApplier(moderator);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => applier.ApplyAsync(MessageId, CancellationToken.None));
+
+        var events = await AuditEventTypesAsync();
+        Assert.DoesNotContain("message.held", events);
+    }
+
+    [Fact]
+    public async Task BlockedAuditedEvenWhenSenderNotifyFails()
+    {
+        _smsSender.ThrowOnSend = new InvalidOperationException("Twilio down");
+        var moderator = new FakeModerator(_ =>
+            new ModerationResult(MessageTier.Abusive, true, "Abusive content", null));
+        var applier = BuildApplier(moderator);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => applier.ApplyAsync(MessageId, CancellationToken.None));
+
+        var msg = await ReloadMessageAsync();
+        Assert.Equal(DeliveryState.Blocked, msg.DeliveryState);
+        Assert.Contains("message.blocked", await AuditEventTypesAsync());
+    }
+
+    [Fact]
+    public async Task CleanSendFailureHolds()
+    {
+        _smsSender.ThrowOnSend = new InvalidOperationException("Twilio down");
+        var moderator = new FakeModerator(_ =>
+            new ModerationResult(MessageTier.Clean, true, "Fine message", null));
+        var applier = BuildApplier(moderator);
+
+        await applier.ApplyAsync(MessageId, CancellationToken.None); // must not throw
+
+        var msg = await ReloadMessageAsync();
+        Assert.Equal(DeliveryState.Held, msg.DeliveryState);
+        Assert.Null(msg.DeliveredAt);
+
+        var entries = await AuditEntriesAsync();
+        var failed = Assert.Single(entries, e => e.EventType == "message.send_failed");
+        Assert.Contains("InvalidOperationException", failed.PayloadJson);
+        Assert.DoesNotContain(entries, e => e.EventType == "message.delivered");
     }
 
     [Fact]

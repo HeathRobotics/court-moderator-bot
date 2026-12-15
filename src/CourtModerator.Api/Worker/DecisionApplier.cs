@@ -5,6 +5,7 @@ using CourtModerator.Api.Floor;
 using CourtModerator.Api.Moderation;
 using CourtModerator.Api.Sms;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
 
 namespace CourtModerator.Api.Worker;
 
@@ -13,7 +14,7 @@ namespace CourtModerator.Api.Worker;
 /// loads context, calls <see cref="IModerator"/>, persists a <see cref="ModerationDecision"/>,
 /// and routes the message (deliver / hold-for-rephrase / block / crisis-resources).
 ///
-/// Fail-safe guarantee: any exception from the moderator parks the message as
+/// Fail-safe guarantee: any non-cancellation exception from the moderator parks the message as
 /// <see cref="DeliveryState.Held"/> and is swallowed — no unmoderated content is ever forwarded.
 /// </summary>
 public sealed class DecisionApplier
@@ -22,17 +23,20 @@ public sealed class DecisionApplier
     private readonly IModerator _moderator;
     private readonly ISmsSender _smsSender;
     private readonly IAuditLog _auditLog;
+    private readonly ILogger<DecisionApplier> _logger;
 
     public DecisionApplier(
         AppDbContext db,
         IModerator moderator,
         ISmsSender smsSender,
-        IAuditLog auditLog)
+        IAuditLog auditLog,
+        ILogger<DecisionApplier> logger)
     {
         _db = db;
         _moderator = moderator;
         _smsSender = smsSender;
         _auditLog = auditLog;
+        _logger = logger;
     }
 
     public async Task ApplyAsync(Guid messageId, CancellationToken ct)
@@ -76,15 +80,16 @@ public sealed class DecisionApplier
         {
             result = await _moderator.ModerateAsync(request, ct);
         }
-        catch (Exception)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Fail-safe: park the message as Held; never forward unmoderated content.
+            _logger.LogError(ex, "Moderation failed for message {MessageId}; holding", messageId);
             message.DeliveryState = DeliveryState.Held;
             await _db.SaveChangesAsync(ct);
             await _auditLog.AppendAsync(
                 @case.Id,
                 "message.held",
-                new { messageId, reason = "moderator_exception" },
+                new { messageId, reason = "moderator_exception", exceptionType = ex.GetType().Name },
                 ct);
             return;
         }
@@ -140,15 +145,31 @@ public sealed class DecisionApplier
     {
         message.FinalText = message.OriginalText;
         message.Authorship = Authorship.User;
-        message.DeliveryState = DeliveryState.Delivered;
-        message.DeliveredAt = DateTimeOffset.UtcNow;
 
-        await _db.SaveChangesAsync(ct);
-
+        // Send first; only mark Delivered once the send has succeeded.
         if (recipientParty is not null)
         {
-            await _smsSender.SendAsync(twilioNumber, recipientParty.PhoneE164, message.OriginalText, ct);
+            try
+            {
+                await _smsSender.SendAsync(twilioNumber, recipientParty.PhoneE164, message.OriginalText, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogError(ex, "Delivery send failed for message {MessageId}; holding", message.Id);
+                message.DeliveryState = DeliveryState.Held;
+                await _db.SaveChangesAsync(ct);
+                await _auditLog.AppendAsync(
+                    caseId,
+                    "message.send_failed",
+                    new { messageId = message.Id, exceptionType = ex.GetType().Name },
+                    ct);
+                return;
+            }
         }
+
+        message.DeliveryState = DeliveryState.Delivered;
+        message.DeliveredAt = DateTimeOffset.UtcNow;
+        await _db.SaveChangesAsync(ct);
 
         await _auditLog.AppendAsync(
             caseId,
@@ -189,17 +210,14 @@ public sealed class DecisionApplier
 
         await _db.SaveChangesAsync(ct);
 
-        await _smsSender.SendAsync(
-            twilioNumber,
-            senderParty.PhoneE164,
-            SmsCopy.BlockedRephrase(suggestedRewrite),
-            ct);
-
+        // Evidentiary floor first: the record must exist before any notification.
         await _auditLog.AppendAsync(
             caseId,
             "message.blocked",
             new { messageId = message.Id, tier = message.Tier?.ToString() },
             ct);
+
+        await NotifySenderAsync(message.Id, twilioNumber, senderParty, SmsCopy.BlockedRephrase(suggestedRewrite), ct);
     }
 
     private async Task ApplyCrisisAsync(
@@ -213,16 +231,32 @@ public sealed class DecisionApplier
 
         await _db.SaveChangesAsync(ct);
 
-        await _smsSender.SendAsync(
-            twilioNumber,
-            senderParty.PhoneE164,
-            SmsCopy.CrisisResources,
-            ct);
-
+        // Evidentiary floor first: the record must exist before any notification.
         await _auditLog.AppendAsync(
             caseId,
             "message.crisis",
             new { messageId = message.Id },
             ct);
+
+        await NotifySenderAsync(message.Id, twilioNumber, senderParty, SmsCopy.CrisisResources, ct);
+    }
+
+    // Floor record already written; log a notification failure and let it propagate.
+    private async Task NotifySenderAsync(
+        Guid messageId,
+        string twilioNumber,
+        Party senderParty,
+        string body,
+        CancellationToken ct)
+    {
+        try
+        {
+            await _smsSender.SendAsync(twilioNumber, senderParty.PhoneE164, body, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Sender notification failed for message {MessageId}", messageId);
+            throw;
+        }
     }
 }

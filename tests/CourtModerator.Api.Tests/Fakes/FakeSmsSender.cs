@@ -12,8 +12,12 @@ public sealed class FakeSmsSender : ISmsSender
 
     public IReadOnlyList<(string From, string To, string Body)> Sent => _sent;
 
+    /// <summary>When set, SendAsync throws this exception instead of recording the send.</summary>
+    public Exception? ThrowOnSend { get; set; }
+
     public Task SendAsync(string fromE164, string toE164, string body, CancellationToken ct)
     {
+        if (ThrowOnSend is not null) throw ThrowOnSend;
         _sent.Add((fromE164, toE164, body));
         return Task.CompletedTask;
     }
