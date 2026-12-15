@@ -73,7 +73,8 @@ public static class SmsWebhook
         if (!string.IsNullOrEmpty(messageSid))
         {
             var exists = await db.Messages
-                .AnyAsync(m => m.ProviderMessageSid == messageSid, ct);
+                .AnyAsync(m => m.ProviderMessageSid == messageSid, ct)
+                || await db.ProcessedInboundSids.AnyAsync(p => p.Sid == messageSid, ct);
             if (exists)
             {
                 return TwimlOk();
@@ -114,13 +115,25 @@ public static class SmsWebhook
         var pending = await PendingRephrase.FindAsync(db, route.Case.Id, route.FromParty.Id, ct);
         var kind = CommandParser.Classify(body, pending is not null);
 
+        if (kind != InboundKind.NewMessage && !await TryMarkProcessedAsync(db, messageSid, route.Case.Id, ct))
+        {
+            return TwimlOk(); // concurrent retry already claimed this Sid
+        }
+
         if (kind == InboundKind.Command)
         {
             if (body.Trim().Equals("HELP", StringComparison.OrdinalIgnoreCase))
             {
                 await auditLog.AppendAsync(route.Case.Id, "command.help",
                     new { From = from, MessageSid = messageSid }, ct);
-                await smsSender.SendAsync(to, route.FromParty.PhoneE164, SmsCopy.HelpMenu, ct);
+                try
+                {
+                    await smsSender.SendAsync(to, route.FromParty.PhoneE164, SmsCopy.HelpMenu, ct);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    logger.LogError(ex, "Failed to send help menu (SID={MessageSid})", messageSid);
+                }
             }
             else
             {
@@ -161,6 +174,29 @@ public static class SmsWebhook
         await relayQueue.EnqueueAsync(new RelayJob(message.Id), ct);
 
         return TwimlOk();
+    }
+
+    /// <summary>
+    /// Claims the Sid before side effects. Returns false if another request already claimed it.
+    /// An empty Sid cannot be deduplicated and is always processed.
+    /// </summary>
+    private static async Task<bool> TryMarkProcessedAsync(
+        AppDbContext db, string messageSid, Guid caseId, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(messageSid)) return true;
+
+        var row = new ProcessedInboundSid { Sid = messageSid, CaseId = caseId, ReceivedAt = DateTimeOffset.UtcNow };
+        db.ProcessedInboundSids.Add(row);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            return true;
+        }
+        catch (DbUpdateException)
+        {
+            db.Entry(row).State = EntityState.Detached;
+            return false;
+        }
     }
 
     private static IResult TwimlOk() =>

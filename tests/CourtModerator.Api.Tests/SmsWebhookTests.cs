@@ -395,8 +395,7 @@ public sealed class SmsWebhookTests : IAsyncLifetime
         Assert.Single(await db.AuditEntries.Where(e => e.EventType == "command.stop").ToListAsync());
     }
 
-    [Fact]
-    public async Task ReplyToPendingEnqueuesRephraseJob()
+    private async Task<Guid> SeedPendingAsync()
     {
         Guid pendingId;
         await using (var db = CreateDbContext())
@@ -431,6 +430,13 @@ public sealed class SmsWebhookTests : IAsyncLifetime
             });
             await db.SaveChangesAsync();
         }
+        return pendingId;
+    }
+
+    [Fact]
+    public async Task ReplyToPendingEnqueuesRephraseJob()
+    {
+        var pendingId = await SeedPendingAsync();
 
         var client = _factory.CreateClient();
         var response = await client.SendAsync(_factory.BuildRequest(
@@ -443,5 +449,51 @@ public sealed class SmsWebhookTests : IAsyncLifetime
         Assert.Equal(pendingId, job.MessageId);
         Assert.Equal("2", job.RephraseReply);
         Assert.Single(await db2.AuditEntries.Where(e => e.EventType == "rephrase.reply").ToListAsync());
+    }
+
+    [Fact]
+    public async Task HelpRetryIsDeduplicated()
+    {
+        var client = _factory.CreateClient();
+        for (var i = 0; i < 2; i++)
+        {
+            var r = await client.SendAsync(_factory.BuildRequest(
+                _factory.PartyAPhone, _factory.TwilioNumber, "HELP", "SM_help_retry"));
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        }
+
+        Assert.Single(_factory.Sms.Sent);
+        await using var db = CreateDbContext();
+        Assert.Single(await db.AuditEntries.Where(e => e.EventType == "command.help").ToListAsync());
+    }
+
+    [Fact]
+    public async Task RephraseReplyRetryIsDeduplicated()
+    {
+        await SeedPendingAsync();
+        var client = _factory.CreateClient();
+        for (var i = 0; i < 2; i++)
+        {
+            var r = await client.SendAsync(_factory.BuildRequest(
+                _factory.PartyAPhone, _factory.TwilioNumber, "2", "SM_reply_retry"));
+            Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        }
+
+        Assert.Single(_factory.Queue.Jobs);
+        await using var db = CreateDbContext();
+        Assert.Single(await db.AuditEntries.Where(e => e.EventType == "rephrase.reply").ToListAsync());
+    }
+
+    [Fact]
+    public async Task HelpSendFailureStillReturnsOk()
+    {
+        _factory.Sms.ThrowOnSend = new InvalidOperationException("boom");
+        var client = _factory.CreateClient();
+        var r = await client.SendAsync(_factory.BuildRequest(
+            _factory.PartyAPhone, _factory.TwilioNumber, "HELP", "SM_help_fail"));
+
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        await using var db = CreateDbContext();
+        Assert.Single(await db.AuditEntries.Where(e => e.EventType == "command.help").ToListAsync());
     }
 }

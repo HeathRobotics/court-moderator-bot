@@ -13,6 +13,7 @@ public class AppDbContext : DbContext
     public DbSet<CaseNumber> CaseNumbers => Set<CaseNumber>();
     public DbSet<Message> Messages => Set<Message>();
     public DbSet<ModerationDecision> ModerationDecisions => Set<ModerationDecision>();
+    public DbSet<ProcessedInboundSid> ProcessedInboundSids => Set<ProcessedInboundSid>();
     public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
@@ -38,6 +39,8 @@ public class AppDbContext : DbContext
             e.HasKey(p => p.Id);
             e.Property(p => p.Role).HasConversion<string>();
         });
+
+        modelBuilder.Entity<ProcessedInboundSid>(e => e.HasKey(x => x.Sid));
 
         // CaseNumber — unique index on TwilioNumberE164
         modelBuilder.Entity<CaseNumber>(e =>

@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261215135219_AddRephraseResolvedAt";
+    public override string LastMigrationId => "20261215135427_AddProcessedInboundSid";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -200,6 +200,22 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("CaseId");
 
                 b.ToTable("Parties");
+            });
+
+        modelBuilder.Entity("CourtModerator.Api.Domain.ProcessedInboundSid", b =>
+            {
+                b.Property<string>("Sid")
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<Guid>("CaseId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<DateTimeOffset>("ReceivedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.HasKey("Sid");
+
+                b.ToTable("ProcessedInboundSids");
             });
 
         modelBuilder.Entity("CourtModerator.Api.Floor.AuditEntry", b =>
