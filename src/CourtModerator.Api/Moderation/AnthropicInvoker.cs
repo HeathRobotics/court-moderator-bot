@@ -30,7 +30,7 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
                 "rationale": { "type": "string" },
                 "suggested_rewrite": {
                     "type": "string",
-                    "description": "Rewritten neutral version for Heated messages; omit or null otherwise."
+                    "description": "Neutral, in-scope rewrite the sender may send instead. Provide for Heated, Abusive and OffTopic; omit for Clean and never for Crisis."
                 }
             },
             "required": ["tier","relevant","rationale"],

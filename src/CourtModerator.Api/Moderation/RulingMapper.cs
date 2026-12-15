@@ -46,6 +46,10 @@ public static class RulingMapper
                 suggestedRewrite = rw;
         }
 
+        // A Crisis message is never rewritten for sending; discard any rewrite the model gave.
+        if (tier == MessageTier.Crisis)
+            suggestedRewrite = null;
+
         return EnforceRelevance(new ModerationResult(tier, relevant, rationale, suggestedRewrite));
     }
 

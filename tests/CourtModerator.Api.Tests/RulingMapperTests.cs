@@ -82,4 +82,12 @@ public sealed class RulingMapperTests
 
         Assert.Equal(Enum.Parse<MessageTier>(tierStr), RulingMapper.Map(json).Tier);
     }
+
+    [Fact]
+    public void CrisisRewriteIsDiscarded()
+    {
+        const string json = """{"tier":"Crisis","relevant":true,"rationale":"danger","suggested_rewrite":"softened"}""";
+
+        Assert.Null(RulingMapper.Map(json).SuggestedRewrite);
+    }
 }

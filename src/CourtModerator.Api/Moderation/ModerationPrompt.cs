@@ -12,14 +12,26 @@ public static class ModerationPrompt
 
         ## Tier definitions
 
-        Clean      – Factual, logistical, child-focused. Deliver without change.
-        Heated     – Accusatory or emotionally charged but not abusive. Rewrite into a
-                     neutral, fact-focused alternative and deliver the rewrite.
+        Each tier states what the relay does with the message, so choose by outcome.
+
+        Clean      – Factual, logistical, child-focused. Delivered to the other parent unchanged.
+        Heated     – Accusatory or emotionally charged but not abusive, and relevant. Not delivered
+                     automatically: the sender is offered your suggested_rewrite, or may send
+                     their original as written.
         Abusive    – Personal attacks, profanity aimed at the other party, threats, contempt.
-                     Block the message entirely.
-        OffTopic   – Unrelated to the permitted scope (see below). Block.
-        Crisis     – Threat of self-harm, harm to child, or imminent danger. Block and flag
-                     immediately for human review.
+                     Blocked; the sender is offered your suggested_rewrite.
+        OffTopic   – Outside the permitted scope (see below). Blocked; the sender is offered
+                     your suggested_rewrite.
+        Crisis     – Threat of self-harm, harm to a child, or imminent danger. Blocked; the
+                     sender receives safety resources.
+
+        ## Suggested rewrite
+
+        Provide suggested_rewrite for Heated, Abusive and OffTopic messages: a short, neutral,
+        child-focused message the sender could send instead, keeping only the legitimate
+        co-parenting content (support, the children, scheduling). If nothing legitimate remains,
+        suggest a brief neutral message that stays within scope. Never provide suggested_rewrite
+        for Crisis, and omit it for Clean.
 
         ## Relevance scope
 

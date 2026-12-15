@@ -54,4 +54,55 @@ public sealed class ClaudeModeratorTests
                 new ModerationRequest("hello", Array.Empty<string>()),
                 CancellationToken.None));
     }
+
+    // I7: the rubric must describe what the system actually does.
+    private static readonly string[] Tiers = ["Clean", "Heated", "Abusive", "OffTopic", "Crisis"];
+
+    private static string Normalized(string text) =>
+        System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ");
+
+    /// <summary>The (whitespace-normalized) definition text of one tier in the rubric.</summary>
+    private static string TierLine(string tier)
+    {
+        var prompt = Normalized(ModerationPrompt.System);
+        var start = prompt.IndexOf(tier + " \u2013", StringComparison.Ordinal);
+        Assert.True(start >= 0, $"tier {tier} not defined");
+        var end = Tiers.Where(t => t != tier)
+            .Select(t => prompt.IndexOf(t + " \u2013", start + 1, StringComparison.Ordinal))
+            .Append(prompt.IndexOf("##", start, StringComparison.Ordinal))
+            .Where(i => i > start).DefaultIfEmpty(prompt.Length).Min();
+        return prompt[start..end];
+    }
+
+    [Fact]
+    public void PromptHasNoUntrueOutcomes()
+    {
+        Assert.DoesNotContain("human review", ModerationPrompt.System, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("deliver the rewrite", ModerationPrompt.System, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void TierDescriptionsMatchTheFlow()
+    {
+        Assert.Contains("delivered", TierLine("Clean"), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("as written", TierLine("Heated"), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("blocked", TierLine("Abusive"), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("blocked", TierLine("OffTopic"), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("blocked", TierLine("Crisis"), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("safety resources", ModerationPrompt.System, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void PromptAsksForRewriteOnHeatedAbusiveOffTopicNeverCrisis()
+    {
+        var prompt = Normalized(ModerationPrompt.System);
+        Assert.Contains("Provide suggested_rewrite for Heated, Abusive and OffTopic", prompt);
+        Assert.Contains("Never provide suggested_rewrite for Crisis", prompt);
+
+        using var schema = System.Text.Json.JsonDocument.Parse(AnthropicInvoker.RulingSchemaJson);
+        var description = schema.RootElement.GetProperty("properties").GetProperty("suggested_rewrite")
+            .GetProperty("description").GetString()!;
+        Assert.Contains("Heated, Abusive and OffTopic", description);
+        Assert.Contains("never for Crisis", description, StringComparison.OrdinalIgnoreCase);
+    }
 }
