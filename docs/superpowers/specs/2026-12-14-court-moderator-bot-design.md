@@ -85,10 +85,15 @@ down by brute force, and neither has to see the other's real phone number.
   by either party afterward. Above the floor, users may choose whether to also
   keep AI-cleaned drafts, how long to retain, and (future) export/storage
   destination.
-  - **Open for approval:** who sets the case-level floor configuration at
-    creation — the inviting user, or fixed by the system for all cases. (My
-    recommendation: fixed by the system, so it cannot be negotiated away. See
-    "Open questions".)
+  - **Floor owner: fixed by the system** for all cases — not configurable by
+    either party, so it can never be negotiated away.
+  - **Immutability:** floor records are stored **append-only and hashed**
+    (tamper-evident), not in an ordinary editable table.
+  - **Export authorization:** **either party** in the case may export the
+    shared record, and an **admin** may export; **no one can delete or alter**
+    it.
+  - **Retention:** indefinite by default — through the life of the case and
+    after close (my call; revisit if a statutory limit is identified).
 - **Twilio webhook timing.** Twilio expects a fast HTTP response to inbound
   SMS; an inline multi-second LLM call risks timeouts and retries. Moderation
   must run off the webhook's request path (see Architecture).
@@ -145,8 +150,18 @@ moderation runs**, given LLM latency vs. Twilio's fast-response expectation.
 - **Moderation architecture:** inbound Twilio webhook → enqueue → background
   worker moderates, decides, relays, logs (Approach 2, requester's call).
 - **Moderation outcome model:** three tiers (clean / heated / abusive-or-
-  off-topic) as above. Heated allows the sender's own non-abusive wording;
-  abusive/off-topic is a hard block with rephrase-or-accept-cleanup.
+  off-topic) plus a distinct **crisis** category (see below). Heated allows
+  the sender's own non-abusive wording; abusive/off-topic is a hard block with
+  rephrase-or-accept-cleanup.
+- **Crisis/safety category (in v1).** Messages signaling threats of violence
+  or self-harm are their own category: the message is blocked, crisis/DV
+  hotline resources are surfaced to the sender, and the attempt is always
+  recorded to the evidentiary floor.
+- **Fail mode:** if moderation cannot complete (LLM errors/timeouts after
+  retries), the message is **held** in an undelivered `held` state until
+  moderation succeeds or an admin reviews it — never delivered unmoderated.
+- **Blocked-attempt notification:** when a message is blocked, the recipient
+  is **not** notified; the attempt is still recorded to the floor.
 - **Authorship tagging:** every stored message records whether its final text
   was user-written or AI-generated.
 - **Logging:** default everything to the DB; user-lowerable above the fixed
@@ -157,13 +172,10 @@ moderation runs**, given LLM latency vs. Twilio's fast-response expectation.
 
 ## Recommended additional features (for requester sign-off, not yet in scope)
 
-The requester invited suggestions. These are proposals; each is product scope
-and needs an explicit yes before it enters the build:
+The requester invited suggestions. **Crisis/safety detection was accepted into
+v1** (see "The parts of the how"). The following remain proposals; each is
+product scope and needs an explicit yes before it enters the build:
 
-- **Crisis / safety detection.** Treat threats of violence or self-harm as
-  their own category: block as a hostile message, surface crisis/DV hotline
-  resources to the sender and/or recipient, and record the attempt in the
-  non-lowerable floor. Strongly recommended given the domestic-abuse context.
 - **Escalation cooldown / rate limiting.** When exchanges get hot or rapid,
   the moderator can slow the cadence (e.g. a brief hold) to break the
   tit-for-tat loop.
@@ -193,11 +205,30 @@ and needs an explicit yes before it enters the build:
   Vault wiring, managed identity), CI/CD.
 - Test strategy, including moderation-decision test fixtures.
 
-## Open questions (for approval)
+## Builder-check calls (settled by me)
 
-1. **Who sets the case-level evidentiary floor?** Recommendation: fixed by the
-   system for all cases, so neither party can negotiate it away. (Alternative:
-   the inviting user sets it.)
-2. **Which recommended additional features (if any) are in scope for v1?** My
-   strong recommendation is to include **crisis/safety detection** from the
-   start given the context; the rest can wait.
+Resolved during the builder review; recorded here so they can be checked:
+
+- **Routing:** an inbound SMS is matched to a case by the `To` (case) number,
+  and to a party by the `From` (real cell). A message from an unrecognized
+  `From` on a case line is **not relayed** (handled/ignored, logged).
+- **A user may belong to multiple cases**, each with its own case number.
+- **2FA + `HELP`/config traffic** is kept off the relay: 2FA codes and
+  app-level messages are sent from a **separate application number**, and on a
+  case line reserved commands (`HELP`, `STOP`, etc.) are **intercepted by the
+  system, never relayed** to the other party.
+- **A2P 10DLC:** a **single operator-level brand + campaign** covers all case
+  numbers (via a Twilio Messaging Service); the operator is the registered
+  brand, not the end user. Numbers can be purchased at setup, but reliable
+  sending is gated by one-time campaign approval — the "instant number pick"
+  UX provisions the number immediately and attaches it to the approved
+  campaign.
+- Floor immutability, export authorization, and retention: see Constraints.
+
+## Resolved (previously open)
+
+- **Floor owner:** fixed by the system for all cases.
+- **Crisis/safety detection:** in v1.
+- **Fail mode:** hold, never deliver unmoderated.
+- **Blocked-attempt notification:** recipient not notified.
+- **Evidence export:** either party + admin; no delete/alter.
