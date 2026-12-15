@@ -47,6 +47,21 @@ internal sealed class CapturingRelayQueue : IRelayQueue
     }
 }
 
+/// <summary>Throws a DbUpdateException on save when armed, simulating a transient DB failure.</summary>
+internal sealed class FailingSaveInterceptor : Microsoft.EntityFrameworkCore.Diagnostics.SaveChangesInterceptor
+{
+    public bool Armed { get; set; }
+
+    public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> SavingChangesAsync(
+        Microsoft.EntityFrameworkCore.Diagnostics.DbContextEventData eventData,
+        Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result,
+        CancellationToken cancellationToken = default)
+    {
+        if (Armed) throw new DbUpdateException("simulated transient failure");
+        return base.SavingChangesAsync(eventData, result, cancellationToken);
+    }
+}
+
 // ───────────────────────────────────────────────────────────────────────────
 // Custom WebApplicationFactory
 // ───────────────────────────────────────────────────────────────────────────
@@ -56,6 +71,7 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
     private const string TestAuthToken = "test-auth-token-00000000000000000000";
 
     public CapturingRelayQueue Queue { get; } = new CapturingRelayQueue();
+    public FailingSaveInterceptor FailingSave { get; } = new();
     public CourtModerator.Api.Tests.Fakes.FakeSmsSender Sms { get; } = new();
 
     // Seeded data, set during ConfigureWebHost
@@ -104,6 +120,7 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
             // Build options directly from the shared connection and register as a singleton
             var sqliteOptions = new DbContextOptionsBuilder<AppDbContext>()
                 .UseSqlite(_connection)
+                .AddInterceptors(FailingSave)
                 .Options;
             services.AddSingleton(sqliteOptions);
             services.AddScoped<AppDbContext>(sp =>
@@ -495,5 +512,26 @@ public sealed class SmsWebhookTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, r.StatusCode);
         await using var db = CreateDbContext();
         Assert.Single(await db.AuditEntries.Where(e => e.EventType == "command.help").ToListAsync());
+    }
+
+    [Fact]
+    public async Task NonConflictSaveFailurePropagatesAndLeavesNoSideEffects()
+    {
+        var client = _factory.CreateClient();
+        _factory.FailingSave.Armed = true;
+        var failed = await client.SendAsync(_factory.BuildRequest(
+            _factory.PartyAPhone, _factory.TwilioNumber, "HELP", "SM_help_transient"));
+        Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+        _factory.FailingSave.Armed = false;
+
+        Assert.Empty(_factory.Sms.Sent);
+        await using var db = CreateDbContext();
+        Assert.Empty(await db.AuditEntries.Where(e => e.EventType == "command.help").ToListAsync());
+
+        // A genuine retry afterwards is processed normally.
+        var r = await client.SendAsync(_factory.BuildRequest(
+            _factory.PartyAPhone, _factory.TwilioNumber, "HELP", "SM_help_transient"));
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        Assert.Single(_factory.Sms.Sent);
     }
 }

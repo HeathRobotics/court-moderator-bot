@@ -195,7 +195,15 @@ public static class SmsWebhook
         catch (DbUpdateException)
         {
             db.Entry(row).State = EntityState.Detached;
-            return false;
+
+            // Only a genuine duplicate-Sid conflict means "already processed".
+            // Any other failure (timeout, deadlock, ...) must propagate so Twilio retries.
+            if (await db.ProcessedInboundSids.AnyAsync(s => s.Sid == messageSid, ct))
+            {
+                return false;
+            }
+
+            throw;
         }
     }
 
