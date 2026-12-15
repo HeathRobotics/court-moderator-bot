@@ -128,10 +128,14 @@ public static class SmsWebhook
 
         if (kind == InboundKind.Command)
         {
-            if (body.Trim().Equals("HELP", StringComparison.OrdinalIgnoreCase))
+            // Audited as command.<keyword>. HELP/INFO get the help menu; the opt-out/opt-in
+            // keywords are only recorded (Twilio handles the compliance side).
+            var keyword = body.Trim().ToLowerInvariant();
+            await auditLog.AppendAsync(route.Case.Id, $"command.{keyword}",
+                new { From = from, MessageSid = messageSid }, ct);
+
+            if (CommandParser.IsHelp(body))
             {
-                await auditLog.AppendAsync(route.Case.Id, "command.help",
-                    new { From = from, MessageSid = messageSid }, ct);
                 try
                 {
                     await smsSender.SendAsync(to, route.FromParty.PhoneE164, SmsCopy.HelpMenu, ct);
@@ -140,12 +144,6 @@ public static class SmsWebhook
                 {
                     logger.LogError(ex, "Failed to send help menu (SID={MessageSid})", messageSid);
                 }
-            }
-            else
-            {
-                // Twilio handles opt-out compliance; we only record it.
-                await auditLog.AppendAsync(route.Case.Id, "command.stop",
-                    new { From = from, MessageSid = messageSid }, ct);
             }
 
             return TwimlOk();

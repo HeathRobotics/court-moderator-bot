@@ -585,4 +585,43 @@ public sealed class SmsWebhookTests : IAsyncLifetime
         Assert.Empty(await db.AuditEntries.Where(e => e.EventType == "rephrase.reply").ToListAsync());
         Assert.Single(await db.AuditEntries.Where(e => e.EventType == "rephrase.abandoned").ToListAsync());
     }
+
+    [Theory]
+    [InlineData("STOPALL")]
+    [InlineData("UNSUBSCRIBE")]
+    [InlineData("cancel")]
+    [InlineData("End")]
+    [InlineData("QUIT")]
+    [InlineData("START")]
+    [InlineData("UNSTOP")]
+    public async Task OptOutKeywordsAreAuditedNeverRelayed(string keyword)
+    {
+        var client = _factory.CreateClient();
+        var r = await client.SendAsync(_factory.BuildRequest(
+            _factory.PartyAPhone, _factory.TwilioNumber, keyword, $"SM_kw_{keyword}"));
+
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        Assert.Empty(_factory.Queue.Jobs);
+        Assert.Empty(_factory.Sms.Sent);
+        await using var db = CreateDbContext();
+        Assert.Equal(0, await db.Messages.CountAsync());
+        var expected = "command." + keyword.Trim().ToLowerInvariant();
+        Assert.Single(await db.AuditEntries.Where(e => e.EventType == expected).ToListAsync());
+    }
+
+    [Fact]
+    public async Task InfoSendsHelpMenu()
+    {
+        var client = _factory.CreateClient();
+        await client.SendAsync(_factory.BuildRequest(
+            _factory.PartyAPhone, _factory.TwilioNumber, "info", "SM_info_01"));
+
+        Assert.Empty(_factory.Queue.Jobs);
+        var sent = Assert.Single(_factory.Sms.Sent);
+        Assert.Equal(_factory.PartyAPhone, sent.To);
+        Assert.Equal(CourtModerator.Api.Worker.SmsCopy.HelpMenu, sent.Body);
+        await using var db = CreateDbContext();
+        Assert.Equal(0, await db.Messages.CountAsync());
+        Assert.Single(await db.AuditEntries.Where(e => e.EventType == "command.info").ToListAsync());
+    }
 }

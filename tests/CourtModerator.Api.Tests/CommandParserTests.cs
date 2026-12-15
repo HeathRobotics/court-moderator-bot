@@ -9,6 +9,14 @@ public sealed class CommandParserTests
     [InlineData("help")]
     [InlineData("STOP")]
     [InlineData("  Stop ")]
+    [InlineData("STOPALL")]
+    [InlineData("unsubscribe")]
+    [InlineData("Cancel")]
+    [InlineData("END")]
+    [InlineData("quit")]
+    [InlineData("START")]
+    [InlineData("unstop")]
+    [InlineData("INFO")]
     public void ReservedKeywordsAreCommands(string body)
     {
         Assert.Equal(InboundKind.Command, CommandParser.Classify(body, hasPendingForSender: false));
@@ -40,4 +48,11 @@ public sealed class CommandParserTests
     public void PlainTextWithoutPendingIsNewMessage()
         => Assert.Equal(InboundKind.NewMessage,
             CommandParser.Classify("can we talk about pickup", hasPendingForSender: false));
+
+    [Theory]
+    [InlineData("stop by the school at 3")]
+    [InlineData("the game will end at 5")]
+    [InlineData("START time is 9am")]
+    public void KeywordsInsideASentenceAreNotCommands(string body)
+        => Assert.Equal(InboundKind.NewMessage, CommandParser.Classify(body, hasPendingForSender: false));
 }
