@@ -40,7 +40,9 @@ public sealed class LiveAnthropicSmokeTests
 
         var json = await invoker.InvokeRulingAsync(
             ModerationPrompt.System,
-            "Can you pick the kids up from school at 3:15 on Friday?",
+            ModerationPrompt.BuildUserText(new ModerationRequest(
+                "Can you pick the kids up from school at 3:15 on Friday?",
+                Array.Empty<ContextMessage>())),
             CancellationToken.None);
         var result = RulingMapper.Map(json);
 

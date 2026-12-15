@@ -93,20 +93,9 @@ public sealed class DecisionApplier
         var senderParty = message.FromParty!;
         var recipientParty = message.ToParty;
 
-        // Build bounded recent context: last 10 prior messages in this case (oldest-first).
-        // Pull (CreatedAt, OriginalText) to the client first so the ordering works on both
-        // SQL Server (DateTimeOffset) and SQLite (which cannot order by DateTimeOffset).
-        var priorMessages = await _db.Messages
-            .Where(m => m.CaseId == message.CaseId && m.Id != messageId)
-            .Select(m => new { m.CreatedAt, m.OriginalText })
-            .ToListAsync(ct);
-
-        var recentContext = priorMessages
-            .OrderByDescending(m => m.CreatedAt)
-            .Take(10)
-            .OrderBy(m => m.CreatedAt)
-            .Select(m => m.OriginalText)
-            .ToList();
+        // Bounded, delivered-only, speaker-labelled context.
+        var recentContext = await ModerationContext.BuildAsync(
+            _db, message.CaseId, messageId, message.FromPartyId, ct);
 
         var request = new ModerationRequest(message.OriginalText, recentContext);
 

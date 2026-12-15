@@ -21,7 +21,11 @@ public sealed class ModerationContractTests
 
         var request = new ModerationRequest(
             Text: "I'll hurt you",
-            RecentContext: new[] { "previous message 1", "previous message 2" }
+            RecentContext: new[]
+            {
+                new ContextMessage(Speaker.Sender, "previous message 1"),
+                new ContextMessage(Speaker.OtherParent, "previous message 2"),
+            }
         );
 
         // Act

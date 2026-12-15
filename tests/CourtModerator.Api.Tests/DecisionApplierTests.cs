@@ -483,6 +483,57 @@ public sealed class DecisionApplierTests : IDisposable
     }
 
     // -------------------------------------------------------------------------
+    // I5: context is delivered text only, labelled by speaker
+    // -------------------------------------------------------------------------
+
+    private async Task AddPriorAsync(Guid from, string original, DeliveryState state, int minutesAgo,
+        string? finalText = null, MessageTier? tier = null)
+    {
+        _db.Messages.Add(new Message
+        {
+            Id = Guid.NewGuid(),
+            CaseId = CaseId,
+            FromPartyId = from,
+            ToPartyId = from == PartyAId ? PartyBId : PartyAId,
+            OriginalText = original,
+            FinalText = finalText,
+            Tier = tier,
+            DeliveryState = state,
+            CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-minutesAgo),
+        });
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+    }
+
+    [Fact]
+    public async Task ContextIsDeliveredTextOnlyLabelledBySpeaker()
+    {
+        await AddPriorAsync(PartyBId, "Can you take them Friday?", DeliveryState.Delivered, 50, "Can you take them Friday?");
+        await AddPriorAsync(PartyBId, "You are a disgusting liar", DeliveryState.Blocked, 40, tier: MessageTier.Abusive);
+        await AddPriorAsync(PartyAId, "I will hurt myself", DeliveryState.Blocked, 30, tier: MessageTier.Crisis);
+        await AddPriorAsync(PartyAId, "you always ruin everything", DeliveryState.Delivered, 20,
+            "I would like to talk about the schedule.");
+        await AddPriorAsync(PartyBId, "held text", DeliveryState.Held, 10);
+        await AddPriorAsync(PartyBId, "pending text", DeliveryState.PendingRephrase, 5, tier: MessageTier.Heated);
+
+        ModerationRequest? seen = null;
+        var moderator = new FakeModerator(r =>
+        {
+            seen = r;
+            return new ModerationResult(MessageTier.Clean, true, "ok", null);
+        });
+
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        Assert.NotNull(seen);
+        Assert.Equal(new[]
+        {
+            new ContextMessage(Speaker.OtherParent, "Can you take them Friday?"),
+            new ContextMessage(Speaker.Sender, "I would like to talk about the schedule."),
+        }, seen!.RecentContext);
+    }
+
+    // -------------------------------------------------------------------------
     // IDisposable
     // -------------------------------------------------------------------------
     public void Dispose()

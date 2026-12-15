@@ -20,8 +20,14 @@ public sealed class FakeAnthropicInvoker : IAnthropicInvoker
         _exception = exception;
     }
 
+    public string? LastSystemPrompt { get; private set; }
+    public string? LastUserText { get; private set; }
+
     public Task<string> InvokeRulingAsync(string systemPrompt, string userText, CancellationToken ct)
     {
+        LastSystemPrompt = systemPrompt;
+        LastUserText = userText;
+
         if (_exception is not null)
             throw _exception;
 

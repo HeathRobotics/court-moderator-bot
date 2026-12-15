@@ -16,21 +16,12 @@ public sealed class ClaudeModerator : IModerator
 
     public async Task<ModerationResult> ModerateAsync(ModerationRequest request, CancellationToken ct)
     {
-        // Build the user text with optional recent-context preamble
-        var userText = BuildUserText(request);
+        // Fenced, speaker-labelled user text (see ModerationPrompt.BuildUserText)
+        var userText = ModerationPrompt.BuildUserText(request);
 
         // Call the Anthropic API; any exception propagates to the caller (worker turns it into Held)
         var toolInputJson = await _invoker.InvokeRulingAsync(ModerationPrompt.System, userText, ct);
 
         return RulingMapper.Map(toolInputJson);
-    }
-
-    private static string BuildUserText(ModerationRequest request)
-    {
-        if (request.RecentContext.Count == 0)
-            return request.Text;
-
-        var context = string.Join("\n", request.RecentContext.Select((m, i) => $"[{i + 1}] {m}"));
-        return $"Recent context:\n{context}\n\nMessage to moderate:\n{request.Text}";
     }
 }
