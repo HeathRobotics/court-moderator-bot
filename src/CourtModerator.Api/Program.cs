@@ -1,5 +1,6 @@
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Floor;
+using CourtModerator.Api.Moderation;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -12,6 +13,8 @@ builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseSqlServer(connectionString));
 
 builder.Services.AddScoped<IAuditLog, HashChainAuditLog>();
+builder.Services.AddSingleton<IAnthropicInvoker, AnthropicInvoker>();
+builder.Services.AddScoped<IModerator, ClaudeModerator>();
 
 var app = builder.Build();
 
