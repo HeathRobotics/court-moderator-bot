@@ -28,6 +28,7 @@ builder.Services.AddScoped<ISmsSender, TwilioSmsSender>();
 
 builder.Services.AddSingleton<IRelayQueue, ChannelRelayQueue>();
 
+builder.Services.AddScoped<RephraseHandler>();
 builder.Services.AddScoped<DecisionApplier>();
 builder.Services.AddHostedService<ModerationWorker>();
 

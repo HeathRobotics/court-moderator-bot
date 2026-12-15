@@ -109,7 +109,8 @@ public sealed class DecisionApplierTests : IDisposable
     }
 
     private DecisionApplier BuildApplier(IModerator moderator)
-        => new DecisionApplier(_db, moderator, _smsSender, _auditLog, NullLogger<DecisionApplier>.Instance);
+        => new DecisionApplier(_db, moderator, _smsSender, _auditLog, NullLogger<DecisionApplier>.Instance,
+            new RephraseHandler(_db, _smsSender, _auditLog, NullLogger<RephraseHandler>.Instance));
 
     private async Task<Message> ReloadMessageAsync()
     {

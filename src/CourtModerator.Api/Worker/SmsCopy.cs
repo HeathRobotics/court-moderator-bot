@@ -13,6 +13,17 @@ public static class SmsCopy
     public const string CrisisResources =
         "If you are in danger, call 911. National DV Hotline: call 1-800-799-7233 or text START to 88788. Suicide & Crisis Lifeline: call or text 988.";
 
+    public const string RephraseOptions =
+        "Reply 1 to write your own message, or 2 to send the suggested version.";
+
+    public const string WriteYourOwn = "OK \u2014 send your rewritten message now.";
+
+    public const string HelpMenu =
+        "Messages sent to this number are moderated and relayed to the other parent. " +
+        "Reply STOP to opt out. " +
+        "For your safety, block the other parent's personal number on your phone " +
+        "and keep all contact on this number.";
+
     /// <summary>
     /// Sent to the sender when a Heated message is held for voluntary rephrasing.
     /// Includes the AI-suggested rewrite when one is available.
@@ -24,7 +35,7 @@ public static class SmsCopy
             "Please consider rephrasing before it is forwarded.";
 
         return suggestedRewrite is { Length: > 0 }
-            ? $"{intro}\n\nSuggested rewrite: \"{suggestedRewrite}\""
+            ? $"{intro}\n\nSuggested rewrite: \"{suggestedRewrite}\"\n\n{RephraseOptions}"
             : intro;
     }
 
@@ -39,7 +50,7 @@ public static class SmsCopy
             "You are welcome to send a revised message.";
 
         return suggestedRewrite is { Length: > 0 }
-            ? $"{intro}\n\nSuggested rewrite: \"{suggestedRewrite}\""
+            ? $"{intro}\n\nSuggested rewrite: \"{suggestedRewrite}\"\n\n{RephraseOptions}"
             : intro;
     }
 }

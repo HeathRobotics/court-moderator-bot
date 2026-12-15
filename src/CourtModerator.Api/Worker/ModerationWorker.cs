@@ -37,7 +37,7 @@ public sealed class ModerationWorker : BackgroundService
             {
                 await using var scope = _scopeFactory.CreateAsyncScope();
                 var applier = scope.ServiceProvider.GetRequiredService<DecisionApplier>();
-                await applier.ApplyAsync(job.MessageId, stoppingToken);
+                await applier.ApplyAsync(job, stoppingToken);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

@@ -1,6 +1,8 @@
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Domain;
 using CourtModerator.Api.Floor;
+using CourtModerator.Api.Sms;
+using CourtModerator.Api.Worker;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -27,6 +29,7 @@ public static class SmsWebhook
         AppDbContext db,
         IAuditLog auditLog,
         IRelayQueue relayQueue,
+        ISmsSender smsSender,
         IConfiguration config,
         ILogger<Program> logger,
         CancellationToken ct)
@@ -104,6 +107,36 @@ public static class SmsWebhook
                     to, from, messageSid);
             }
 
+            return TwimlOk();
+        }
+
+        // ── 4b. Command / rephrase-reply interception (before any Message row) ──
+        var pending = await PendingRephrase.FindAsync(db, route.Case.Id, route.FromParty.Id, ct);
+        var kind = CommandParser.Classify(body, pending is not null);
+
+        if (kind == InboundKind.Command)
+        {
+            if (body.Trim().Equals("HELP", StringComparison.OrdinalIgnoreCase))
+            {
+                await auditLog.AppendAsync(route.Case.Id, "command.help",
+                    new { From = from, MessageSid = messageSid }, ct);
+                await smsSender.SendAsync(to, route.FromParty.PhoneE164, SmsCopy.HelpMenu, ct);
+            }
+            else
+            {
+                // Twilio handles opt-out compliance; we only record it.
+                await auditLog.AppendAsync(route.Case.Id, "command.stop",
+                    new { From = from, MessageSid = messageSid }, ct);
+            }
+
+            return TwimlOk();
+        }
+
+        if (kind == InboundKind.RephraseReply)
+        {
+            await auditLog.AppendAsync(route.Case.Id, "rephrase.reply",
+                new { messageId = pending!.Id, reply = body, MessageSid = messageSid }, ct);
+            await relayQueue.EnqueueAsync(new RelayJob(pending.Id, RephraseReply: body), ct);
             return TwimlOk();
         }
 

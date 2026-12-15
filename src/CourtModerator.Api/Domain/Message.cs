@@ -14,6 +14,7 @@ public class Message
     public DeliveryState DeliveryState { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? DeliveredAt { get; set; }
+    public DateTimeOffset? RephraseResolvedAt { get; set; }
 
     public Case? Case { get; set; }
     public Party? FromParty { get; set; }

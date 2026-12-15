@@ -56,6 +56,7 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
     private const string TestAuthToken = "test-auth-token-00000000000000000000";
 
     public CapturingRelayQueue Queue { get; } = new CapturingRelayQueue();
+    public CourtModerator.Api.Tests.Fakes.FakeSmsSender Sms { get; } = new();
 
     // Seeded data, set during ConfigureWebHost
     public Guid CaseId { get; private set; }
@@ -116,6 +117,10 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
                 d => d.ServiceType == typeof(IRelayQueue));
             if (queueDescriptor != null) services.Remove(queueDescriptor);
             services.AddSingleton<IRelayQueue>(Queue);
+
+            var smsDescriptors = services.Where(d => d.ServiceType == typeof(CourtModerator.Api.Sms.ISmsSender)).ToList();
+            foreach (var d in smsDescriptors) services.Remove(d);
+            services.AddSingleton<CourtModerator.Api.Sms.ISmsSender>(Sms);
         });
     }
 
@@ -354,5 +359,89 @@ public sealed class SmsWebhookTests : IAsyncLifetime
         Assert.Equal(1, count);
 
         Assert.Single(_factory.Queue.Jobs);
+    }
+
+    [Fact]
+    public async Task HelpIsNotRelayed()
+    {
+        var sms = _factory.Sms;
+        var client = _factory.CreateClient();
+        var response = await client.SendAsync(_factory.BuildRequest(
+            _factory.PartyAPhone, _factory.TwilioNumber, "HELP", "SM_help_01"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Empty(_factory.Queue.Jobs);
+        var sent = Assert.Single(sms.Sent);
+        Assert.Equal(_factory.PartyAPhone, sent.To);
+        Assert.Equal(_factory.TwilioNumber, sent.From);
+        Assert.Equal(CourtModerator.Api.Worker.SmsCopy.HelpMenu, sent.Body);
+
+        await using var db = CreateDbContext();
+        Assert.Equal(0, await db.Messages.CountAsync());
+        Assert.Single(await db.AuditEntries.Where(e => e.EventType == "command.help").ToListAsync());
+    }
+
+    [Fact]
+    public async Task StopIsAuditedNotRelayed()
+    {
+        var client = _factory.CreateClient();
+        await client.SendAsync(_factory.BuildRequest(
+            _factory.PartyAPhone, _factory.TwilioNumber, "STOP", "SM_stop_01"));
+
+        Assert.Empty(_factory.Queue.Jobs);
+        Assert.Empty(_factory.Sms.Sent);
+        await using var db = CreateDbContext();
+        Assert.Equal(0, await db.Messages.CountAsync());
+        Assert.Single(await db.AuditEntries.Where(e => e.EventType == "command.stop").ToListAsync());
+    }
+
+    [Fact]
+    public async Task ReplyToPendingEnqueuesRephraseJob()
+    {
+        Guid pendingId;
+        await using (var db = CreateDbContext())
+        {
+            var parties = await db.Parties.Where(p => p.CaseId == _factory.CaseId).ToListAsync();
+            var a = parties.Single(p => p.PhoneE164 == _factory.PartyAPhone);
+            var b = parties.Single(p => p.PhoneE164 == _factory.PartyBPhone);
+            pendingId = Guid.NewGuid();
+            db.Messages.Add(new Message
+            {
+                Id = pendingId,
+                CaseId = _factory.CaseId,
+                FromPartyId = a.Id,
+                ToPartyId = b.Id,
+                OriginalText = "heated",
+                Authorship = Authorship.User,
+                Tier = MessageTier.Heated,
+                DeliveryState = DeliveryState.PendingRephrase,
+                CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-1),
+            });
+            db.ModerationDecisions.Add(new ModerationDecision
+            {
+                Id = Guid.NewGuid(),
+                MessageId = pendingId,
+                Tier = MessageTier.Heated,
+                Relevant = true,
+                Rationale = "r",
+                SuggestedRewrite = "calmer",
+                ModelId = "m",
+                RawJson = "{}",
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var client = _factory.CreateClient();
+        var response = await client.SendAsync(_factory.BuildRequest(
+            _factory.PartyAPhone, _factory.TwilioNumber, "2", "SM_reply_01"));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await using var db2 = CreateDbContext();
+        Assert.Equal(1, await db2.Messages.CountAsync());
+        var job = Assert.Single(_factory.Queue.Jobs);
+        Assert.Equal(pendingId, job.MessageId);
+        Assert.Equal("2", job.RephraseReply);
+        Assert.Single(await db2.AuditEntries.Where(e => e.EventType == "rephrase.reply").ToListAsync());
     }
 }

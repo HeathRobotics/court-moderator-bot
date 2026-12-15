@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261215024155_AddAuditFloor";
+    public override string LastMigrationId => "20261215135219_AddRephraseResolvedAt";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -108,6 +108,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<string>("ProviderMessageSid")
                     .HasColumnType("nvarchar(450)");
+
+                b.Property<DateTimeOffset?>("RephraseResolvedAt")
+                    .HasColumnType("datetimeoffset");
 
                 b.Property<string>("Tier")
                     .HasColumnType("nvarchar(max)");

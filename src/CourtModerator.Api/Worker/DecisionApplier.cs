@@ -2,6 +2,7 @@ using System.Text.Json;
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Domain;
 using CourtModerator.Api.Floor;
+using CourtModerator.Api.Inbound;
 using CourtModerator.Api.Moderation;
 using CourtModerator.Api.Sms;
 using Microsoft.EntityFrameworkCore;
@@ -24,19 +25,40 @@ public sealed class DecisionApplier
     private readonly ISmsSender _smsSender;
     private readonly IAuditLog _auditLog;
     private readonly ILogger<DecisionApplier> _logger;
+    private readonly RephraseHandler _rephraseHandler;
 
     public DecisionApplier(
         AppDbContext db,
         IModerator moderator,
         ISmsSender smsSender,
         IAuditLog auditLog,
-        ILogger<DecisionApplier> logger)
+        ILogger<DecisionApplier> logger,
+        RephraseHandler rephraseHandler)
     {
         _db = db;
         _moderator = moderator;
         _smsSender = smsSender;
         _auditLog = auditLog;
         _logger = logger;
+        _rephraseHandler = rephraseHandler;
+    }
+
+    /// <summary>
+    /// Entry point for queued jobs: a job carrying a rephrase reply is routed to the
+    /// <see cref="RephraseHandler"/>; any other job is moderated normally.
+    /// </summary>
+    public async Task ApplyAsync(RelayJob job, CancellationToken ct)
+    {
+        if (job.RephraseReply is null)
+        {
+            await ApplyAsync(job.MessageId, ct);
+            return;
+        }
+
+        var pending = await _db.Messages
+            .Include(m => m.FromParty)
+            .SingleAsync(m => m.Id == job.MessageId, ct);
+        await _rephraseHandler.HandleAsync(pending.FromParty!, pending, job.RephraseReply, ct);
     }
 
     public async Task ApplyAsync(Guid messageId, CancellationToken ct)
