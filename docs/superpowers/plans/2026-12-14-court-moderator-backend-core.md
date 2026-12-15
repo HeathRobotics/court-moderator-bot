@@ -6,13 +6,13 @@
 
 **Architecture:** One ASP.NET Core Web API (monolith). The Twilio inbound webhook validates the request, resolves the case and sender, enqueues the message on an in-process channel, and returns immediately. A hosted background worker drains the queue, calls the moderator, applies the admit/block/hold/rephrase decision, relays via Twilio, and appends to an append-only hashed audit log. External services (Claude, Twilio) sit behind interfaces and are faked in tests.
 
-**Tech Stack:** .NET 10, ASP.NET Core, EF Core 10 (Azure SQL; SQLite for tests), `System.Threading.Channels` + `BackgroundService`, Twilio .NET SDK, Anthropic HTTP API (model `claude-opus-4-8`), xUnit + `WebApplicationFactory`.
+**Tech Stack:** .NET 11, ASP.NET Core, EF Core 11 (Azure SQL; SQLite for tests), `System.Threading.Channels` + `BackgroundService`, Twilio .NET SDK, Anthropic HTTP API (model `claude-opus-4-8`), xUnit + `WebApplicationFactory`.
 
 **Spec:** `docs/superpowers/specs/2026-12-14-court-moderator-bot-design.md`
 
 ## Global Constraints
 
-- Target framework: **.NET 10**. Nullable reference types **enabled**; warnings-as-errors on.
+- Target framework: **net11.0** (matches installed SDK 11.0.100). Nullable reference types **enabled**; warnings-as-errors on.
 - Exactly **two parties per case**; **one shared Twilio number per case**.
 - All phone numbers stored and compared in **E.164** format.
 - Secrets (Twilio auth token, Anthropic API key, DB connection) are read from configuration bound to **Azure Key Vault** in production; never hard-coded, never committed.
