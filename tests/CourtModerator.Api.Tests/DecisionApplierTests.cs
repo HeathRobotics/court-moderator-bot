@@ -466,6 +466,22 @@ public sealed class DecisionApplierTests : IDisposable
         Assert.Equal("PendingRephrase", p.Str("deliveryState"));
     }
 
+    [Fact]
+    public async Task IrrelevantCleanRulingIsBlockedAsOffTopic()
+    {
+        var moderator = new FakeModerator(_ =>
+            new ModerationResult(MessageTier.Clean, false, "Not about the children", "Stick to pick-up times."));
+
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        var sms = Assert.Single(_smsSender.Sent);
+        Assert.Equal(PartyAPhone, sms.To);
+        var msg = await ReloadMessageAsync();
+        Assert.Equal(DeliveryState.Blocked, msg.DeliveryState);
+        Assert.Equal(MessageTier.OffTopic, msg.Tier);
+        Assert.DoesNotContain("message.delivered", await AuditEventTypesAsync());
+    }
+
     // -------------------------------------------------------------------------
     // IDisposable
     // -------------------------------------------------------------------------

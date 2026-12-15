@@ -113,7 +113,8 @@ public sealed class DecisionApplier
         ModerationResult? result = null;
         try
         {
-            result = await _moderator.ModerateAsync(request, ct);
+            // Enforced here too (not only in RulingMapper) so no IModerator can bypass it.
+            result = RulingMapper.EnforceRelevance(await _moderator.ModerateAsync(request, ct));
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

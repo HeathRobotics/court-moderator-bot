@@ -58,4 +58,28 @@ public sealed class RulingMapperTests
 
         Assert.Throws<InvalidOperationException>(() => RulingMapper.Map(json));
     }
+
+    [Theory]
+    [InlineData("Clean")]
+    [InlineData("Heated")]
+    public void IrrelevantCleanOrHeatedBecomesOffTopic(string tierStr)
+    {
+        var json = $$"""{"tier":"{{tierStr}}","relevant":false,"rationale":"about the new boyfriend","suggested_rewrite":"x"}""";
+
+        var result = RulingMapper.Map(json);
+
+        Assert.Equal(MessageTier.OffTopic, result.Tier);
+        Assert.False(result.Relevant);
+    }
+
+    [Theory]
+    [InlineData("Abusive")]
+    [InlineData("Crisis")]
+    [InlineData("OffTopic")]
+    public void IrrelevantSevereTiersAreKept(string tierStr)
+    {
+        var json = $$"""{"tier":"{{tierStr}}","relevant":false,"rationale":"r"}""";
+
+        Assert.Equal(Enum.Parse<MessageTier>(tierStr), RulingMapper.Map(json).Tier);
+    }
 }
