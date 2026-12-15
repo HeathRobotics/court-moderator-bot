@@ -16,5 +16,8 @@
     <PackageReference Include="Twilio" Version="8.3.0" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="CourtModerator.Api.Tests" />
+  </ItemGroup>
 
 </Project>

@@ -14,8 +14,10 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
 {
     private const int MaxRetries = 2;
 
-    // JSON schema for the record_ruling tool input.
-    private const string RulingSchemaJson = """
+    // JSON schema for the record_ruling tool input. The tool is strict, and strict tool use
+    // requires "additionalProperties": false on every object. suggested_rewrite stays optional
+    // (absent from "required"), which strict mode permits.
+    internal const string RulingSchemaJson = """
         {
             "type": "object",
             "properties": {
@@ -30,7 +32,8 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
                     "description": "Rewritten neutral version for Heated messages; omit or null otherwise."
                 }
             },
-            "required": ["tier","relevant","rationale"]
+            "required": ["tier","relevant","rationale"],
+            "additionalProperties": false
         }
         """;
 
