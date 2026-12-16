@@ -3,6 +3,7 @@ using System.Net.Http;
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Domain;
 using CourtModerator.Api.Floor;
+using CourtModerator.Api.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -101,6 +102,13 @@ public sealed class SmsStatusWebhookTests : IAsyncLifetime
         var p = SnapshotAssert.Snapshot(Assert.Single(await CarrierEventsAsync()));
         Assert.Equal("delivered", p.Str("carrierStatus"));
         Assert.Equal(RelaySid, p.Str("relayMessageSid"));
+
+        // The sender is told, from the case number.
+        var receipt = Assert.Single(_factory.Sms.Sent);
+        Assert.Equal(_factory.TwilioNumber, receipt.From);
+        Assert.Equal(_factory.PartyAPhone, receipt.To);
+        Assert.Equal(SmsCopy.Delivered("Party B"), receipt.Body);
+        Assert.Equal(receipt.Body, p.Str("senderReceipt"));
     }
 
     [Theory]
@@ -119,6 +127,23 @@ public sealed class SmsStatusWebhookTests : IAsyncLifetime
         var p = SnapshotAssert.Snapshot(Assert.Single(await CarrierEventsAsync()));
         Assert.Equal("Undelivered", p.Str("deliveryState"));
         Assert.Equal(errorCode, p.Str("carrierErrorCode"));
+
+        var receipt = Assert.Single(_factory.Sms.Sent);
+        Assert.Equal(_factory.PartyAPhone, receipt.To);
+        Assert.Equal(SmsCopy.NotDelivered("Party B", int.Parse(errorCode)), receipt.Body);
+        Assert.Empty(_factory.Sms.RelayedTo); // a receipt is a notice: no receipt for the receipt
+    }
+
+    [Fact]
+    public async Task ReceiptFailureStillAcknowledgesTheCallback()
+    {
+        _factory.Sms.ThrowOnSend = new InvalidOperationException("Twilio down");
+
+        var response = await PostStatusAsync("delivered");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("delivered", (await MessageAsync()).CarrierStatus);
+        Assert.Single(await CarrierEventsAsync());
     }
 
     [Theory]
@@ -134,6 +159,7 @@ public sealed class SmsStatusWebhookTests : IAsyncLifetime
         Assert.Null(m.CarrierStatus);
         Assert.Equal(DeliveryState.Delivered, m.DeliveryState);
         Assert.Empty(await CarrierEventsAsync());
+        Assert.Empty(_factory.Sms.Sent);
     }
 
     [Fact]
@@ -144,6 +170,7 @@ public sealed class SmsStatusWebhookTests : IAsyncLifetime
 
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
         Assert.Single(await CarrierEventsAsync());
+        Assert.Single(_factory.Sms.Sent); // one receipt, not two
     }
 
     [Fact]

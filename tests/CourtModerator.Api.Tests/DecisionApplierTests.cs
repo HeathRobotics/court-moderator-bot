@@ -242,8 +242,10 @@ public sealed class DecisionApplierTests : IDisposable
         // Act — must NOT throw
         await applier.ApplyAsync(MessageId, CancellationToken.None);
 
-        // Assert: NO SMS to either party
-        Assert.Empty(_smsSender.Sent);
+        // Assert: nothing reaches the recipient; the sender is told it was not delivered
+        var receipt = Assert.Single(_smsSender.Sent);
+        Assert.Equal(PartyAPhone, receipt.To);
+        Assert.Equal(SmsCopy.NotDeliveredTemporary("Bob"), receipt.Body);
 
         // Message state
         var msg = await ReloadMessageAsync();
@@ -441,6 +443,34 @@ public sealed class DecisionApplierTests : IDisposable
         Assert.Equal("Held", p.Str("deliveryState"));
         Assert.Equal("moderator_exception", p.Str("reason"));
         Assert.Null(p.Str("tier"));
+    }
+
+    [Fact]
+    public async Task RelayRejectedByTwilioTellsSenderWhy()
+    {
+        _smsSender.ThrowOnRelay = new Twilio.Exceptions.ApiException(21610, 400, "Attempt to send to unsubscribed recipient", "", null, null);
+        var moderator = new FakeModerator(_ => new ModerationResult(MessageTier.Clean, true, "Fine", null));
+
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        Assert.Equal(DeliveryState.Held, (await ReloadMessageAsync()).DeliveryState);
+        var receipt = Assert.Single(_smsSender.Sent);
+        Assert.Equal(PartyAPhone, receipt.To);
+        Assert.Equal(SmsCopy.NotDelivered("Bob", 21610), receipt.Body);
+        var p = SnapshotAssert.Snapshot(await SingleEventAsync("message.send_failed"));
+        Assert.Equal("21610", p.Str("errorCode"));
+        Assert.Equal(receipt.Body, p.Str("senderReceipt"));
+    }
+
+    [Fact]
+    public async Task RelayFailureWithoutAnErrorCodeReportsATemporaryProblem()
+    {
+        _smsSender.ThrowOnRelay = new InvalidOperationException("Twilio down");
+        var moderator = new FakeModerator(_ => new ModerationResult(MessageTier.Clean, true, "Fine", null));
+
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        Assert.Equal(SmsCopy.NotDeliveredTemporary("Bob"), Assert.Single(_smsSender.Sent).Body);
     }
 
     [Fact]

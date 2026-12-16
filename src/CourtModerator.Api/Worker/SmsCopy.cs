@@ -6,6 +6,34 @@ namespace CourtModerator.Api.Worker;
 /// </summary>
 public static class SmsCopy
 {
+    // ── Delivery receipts: every sender is told whether each relayed message arrived. ──
+
+    /// <summary>Sent to the sender once the carrier confirms the relay reached the recipient.</summary>
+    public static string Delivered(string recipientName) => $"Delivered to {recipientName}.";
+
+    /// <summary>Sent to the sender when the relay failed, with a short, plain explanation.</summary>
+    public static string NotDelivered(string recipientName, int? errorCode) =>
+        $"Not delivered to {recipientName}: {DeliveryProblem(errorCode)}";
+
+    /// <summary>Sent to the sender when the message could not be processed on our side.</summary>
+    public static string NotDeliveredTemporary(string recipientName) =>
+        $"Not delivered to {recipientName}: a temporary problem on our end. Please try sending it again.";
+
+    /// <summary>Plain-language reason for a Twilio / carrier error code.</summary>
+    private static string DeliveryProblem(int? errorCode) => errorCode switch
+    {
+        // Unregistered A2P 10DLC (30034) or unverified toll-free (30032) sending number.
+        30034 or 30032 => "this number is still being registered with phone carriers. Please try again later.",
+        30003 => "their phone is unreachable (it may be off or out of service). Please try again later.",
+        30004 => "the message was blocked by their phone or carrier.",
+        30005 => "their number is unknown or no longer in service.",
+        30006 => "their number can't receive texts (it may be a landline).",
+        30007 => "their carrier filtered it as spam.",
+        21610 => "they have opted out of texts from this number.",
+        21211 or 21614 => "their number is not a valid mobile number.",
+        _ => "their carrier could not deliver it. Please try again later.",
+    };
+
     /// <summary>
     /// Crisis / domestic-violence safety resources sent when a Crisis-tier message is detected.
     /// The recipient gets NOTHING; only the sender sees this.

@@ -60,7 +60,7 @@ public sealed class RephraseHandler
                 break;
 
             case "3" when isHeated:
-                await SendAsWrittenAsync(pending, twilioNumber, ct);
+                await SendAsWrittenAsync(sender, pending, twilioNumber, ct);
                 break;
 
             default:
@@ -76,7 +76,7 @@ public sealed class RephraseHandler
     /// "3" on a Heated message: the sender may still send their own (non-abusive, relevant)
     /// wording. Delivers OriginalText with the same send-failure handling as a Clean delivery.
     /// </summary>
-    private async Task SendAsWrittenAsync(Message pending, string twilioNumber, CancellationToken ct)
+    private async Task SendAsWrittenAsync(Party sender, Message pending, string twilioNumber, CancellationToken ct)
     {
         var recipient = await _db.Parties.SingleOrDefaultAsync(p => p.Id == pending.ToPartyId, ct);
         if (recipient is null) return;
@@ -96,11 +96,14 @@ public sealed class RephraseHandler
             _logger.LogError(ex, "Send-as-written delivery failed for message {MessageId}; holding", pending.Id);
             pending.DeliveryState = DeliveryState.Held;
             await _db.SaveChangesAsync(ct);
+            var receipt = DeliveryReceipts.ForSendFailure(recipient.DisplayName, ex);
             await _auditLog.AppendAsync(
                 pending.CaseId,
                 "message.send_failed",
-                MessageSnapshot.Build(pending, decision, ("exceptionType", ex.GetType().Name)),
+                MessageSnapshot.Build(pending, decision, ("exceptionType", ex.GetType().Name),
+                    ("errorCode", DeliveryReceipts.ErrorCode(ex)), ("senderReceipt", receipt)),
                 ct);
+            await DeliveryReceipts.TrySendAsync(_smsSender, twilioNumber, sender.PhoneE164, receipt, _logger, pending.Id, ct);
             return;
         }
 
@@ -142,12 +145,15 @@ public sealed class RephraseHandler
             _logger.LogError(ex, "AI-version delivery failed for message {MessageId}; holding", pending.Id);
             pending.DeliveryState = DeliveryState.Held;
             await _db.SaveChangesAsync(ct);
+            var receipt = DeliveryReceipts.ForSendFailure(recipient.DisplayName, ex);
             await _auditLog.AppendAsync(
                 pending.CaseId,
                 "message.send_failed",
                 MessageSnapshot.Build(pending, decision,
-                    ("originalTier", pending.Tier?.ToString()), ("exceptionType", ex.GetType().Name)),
+                    ("originalTier", pending.Tier?.ToString()), ("exceptionType", ex.GetType().Name),
+                    ("errorCode", DeliveryReceipts.ErrorCode(ex)), ("senderReceipt", receipt)),
                 ct);
+            await DeliveryReceipts.TrySendAsync(_smsSender, twilioNumber, sender.PhoneE164, receipt, _logger, pending.Id, ct);
             return;
         }
 

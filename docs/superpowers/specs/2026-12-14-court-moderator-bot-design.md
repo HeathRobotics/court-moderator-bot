@@ -45,6 +45,12 @@ down by brute force, and neither has to see the other's real phone number.
   and appended to the evidence floor; an undelivered relay becomes
   **Undelivered**, so the record never claims the other parent received a text
   the carrier rejected.
+- **Every sender gets a receipt** (added 2026-12-16): "Delivered to <name>."
+  once the carrier confirms, or "Not delivered to <name>: <short reason>" when
+  the carrier rejects it, the provider refuses the send (e.g. opted out), or
+  moderation fails on our side. Blocked / heated / crisis outcomes already
+  reply to the sender and are unchanged. The receipt text is recorded in the
+  floor event before it is sent.
 - Every stored message is tagged by authorship: **user-written** vs
   **AI-generated/cleaned**.
 - Logging defaults to **everything in the database**; users may decrease the
