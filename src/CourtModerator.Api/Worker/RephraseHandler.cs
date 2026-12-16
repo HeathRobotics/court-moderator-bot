@@ -89,7 +89,7 @@ public sealed class RephraseHandler
         try
         {
             pending.RelayMessageSid =
-                await _smsSender.SendAsync(twilioNumber, recipient.PhoneE164, pending.OriginalText, ct);
+                await _smsSender.RelayAsync(twilioNumber, recipient.PhoneE164, pending.OriginalText, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -135,7 +135,7 @@ public sealed class RephraseHandler
 
         try
         {
-            pending.RelayMessageSid = await _smsSender.SendAsync(twilioNumber, recipient.PhoneE164, rewrite, ct);
+            pending.RelayMessageSid = await _smsSender.RelayAsync(twilioNumber, recipient.PhoneE164, rewrite, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

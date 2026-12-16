@@ -147,6 +147,35 @@ public sealed class SmsStatusWebhookTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task CallbackThatBeatsTheRelaySaveIsStillRecorded()
+    {
+        // Twilio can reject a text (e.g. 30034) and call back before the worker has saved the
+        // relay's SID. The callback waits briefly for the SID to appear.
+        const string lateSid = "SMlate00000000000000000000000000001";
+        await using (var db = Db())
+        {
+            var m = await db.Messages.SingleAsync(x => x.Id == _messageId);
+            m.RelayMessageSid = null;
+            await db.SaveChangesAsync();
+        }
+
+        var callback = PostStatusAsync("undelivered", "30034", sid: lateSid);
+        await Task.Delay(300);
+        await using (var db = Db())
+        {
+            var m = await db.Messages.SingleAsync(x => x.Id == _messageId);
+            m.RelayMessageSid = lateSid;
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Equal(HttpStatusCode.OK, (await callback).StatusCode);
+        var saved = await MessageAsync();
+        Assert.Equal(DeliveryState.Undelivered, saved.DeliveryState);
+        Assert.Equal(30034, saved.CarrierErrorCode);
+        Assert.Single(await CarrierEventsAsync());
+    }
+
+    [Fact]
     public async Task UnknownSidIsAcknowledgedAndIgnored()
     {
         // Notices to the sender (blocked, rephrase options) are not tracked.

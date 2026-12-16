@@ -36,15 +36,27 @@ public sealed class TwilioSmsSenderTests
     }
 
     [Fact]
-    public async Task AsksTwilioToReportDeliveryStatusToThePublicUrl()
+    public async Task RelayAsksTwilioToReportDeliveryStatusToThePublicUrl()
+    {
+        var fakeClient = new FakeTwilioRestClient();
+        var sender = new TwilioSmsSender(fakeClient, Config("https://moderator.example.com/"));
+
+        var sid = await sender.RelayAsync("+15550001111", "+15550002222", "hi", CancellationToken.None);
+
+        Assert.Equal("SM_test", sid);
+        Assert.Contains(fakeClient.LastRequest!.PostParams,
+            kv => kv.Key == "StatusCallback" && kv.Value == "https://moderator.example.com/sms/status");
+    }
+
+    [Fact]
+    public async Task NoticesDoNotRequestDeliveryStatus()
     {
         var fakeClient = new FakeTwilioRestClient();
         var sender = new TwilioSmsSender(fakeClient, Config("https://moderator.example.com/"));
 
         await sender.SendAsync("+15550001111", "+15550002222", "hi", CancellationToken.None);
 
-        Assert.Contains(fakeClient.LastRequest!.PostParams,
-            kv => kv.Key == "StatusCallback" && kv.Value == "https://moderator.example.com/sms/status");
+        Assert.DoesNotContain(fakeClient.LastRequest!.PostParams, kv => kv.Key == "StatusCallback");
     }
 
     private static IConfiguration Config(string? webhookBaseUrl) =>

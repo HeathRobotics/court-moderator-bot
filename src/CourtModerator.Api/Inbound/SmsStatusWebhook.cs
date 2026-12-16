@@ -43,11 +43,12 @@ public static class SmsStatusWebhook
         if (sid.Length == 0 || !TerminalStatuses.Contains(status))
             return Results.Ok();
 
-        // Only relays are tracked; notices to the sender (blocked, rephrase options) are not.
-        var message = await db.Messages.SingleOrDefaultAsync(m => m.RelayMessageSid == sid, ct);
+        // Only relays request this callback. Twilio can reject a text and call back before the
+        // worker has saved the relay's SID, so wait briefly for it to appear.
+        var message = await FindRelayAsync(db, sid, config.GetValue("Twilio:StatusMatchWaitMs", 5000), ct);
         if (message is null)
         {
-            logger.LogInformation("Status {Status} for untracked outbound {Sid}", status, sid);
+            logger.LogWarning("Status {Status} for unknown outbound {Sid}; not recorded", status, sid);
             return Results.Ok();
         }
 
@@ -76,5 +77,17 @@ public static class SmsStatusWebhook
         await auditLog.AppendAsync(message.CaseId, "message.carrier_status", MessageSnapshot.Build(message, decision), ct);
 
         return Results.Ok();
+    }
+
+    private static async Task<Message?> FindRelayAsync(AppDbContext db, string sid, int maxWaitMs, CancellationToken ct)
+    {
+        const int pollMs = 250;
+        for (var waited = 0; ; waited += pollMs)
+        {
+            var message = await db.Messages.SingleOrDefaultAsync(m => m.RelayMessageSid == sid, ct);
+            if (message is not null || waited >= maxWaitMs)
+                return message;
+            await Task.Delay(pollMs, ct);
+        }
     }
 }

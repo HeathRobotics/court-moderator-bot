@@ -223,7 +223,7 @@ public sealed class RephraseHandlerTests : IDisposable
         Assert.NotNull(seen);
         Assert.Equal(Rewrite, seen!.Text);
         Assert.Equal(RecipientPhone, Assert.Single(_sms.Sent).To);
-        Assert.Equal(_sms.LastSid, (await ReloadAsync()).RelayMessageSid);
+        Assert.Equal(_sms.LastRelaySid, (await ReloadAsync()).RelayMessageSid);
     }
 
     [Fact]
@@ -334,7 +334,7 @@ public sealed class RephraseHandlerTests : IDisposable
         Assert.Equal(Original, m.FinalText);
         Assert.NotNull(m.DeliveredAt);
         Assert.NotNull(m.RephraseResolvedAt);
-        Assert.Equal(_sms.LastSid, m.RelayMessageSid);
+        Assert.Equal(_sms.LastRelaySid, m.RelayMessageSid);
 
         var p = SnapshotAssert.Snapshot(Assert.Single(await AuditAsync(), e => e.EventType == "message.delivered.heated"));
         Assert.Equal(Original, p.Str("originalText"));

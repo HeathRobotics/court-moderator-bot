@@ -25,13 +25,19 @@ public sealed class TwilioSmsSender : ISmsSender
             _statusCallback = new Uri($"{baseUrl.TrimEnd('/')}/sms/status");
     }
 
-    public async Task<string?> SendAsync(string fromE164, string toE164, string body, CancellationToken ct)
+    public Task<string?> SendAsync(string fromE164, string toE164, string body, CancellationToken ct) =>
+        CreateAsync(fromE164, toE164, body, statusCallback: null);
+
+    public Task<string?> RelayAsync(string fromE164, string toE164, string body, CancellationToken ct) =>
+        CreateAsync(fromE164, toE164, body, _statusCallback);
+
+    private async Task<string?> CreateAsync(string fromE164, string toE164, string body, Uri? statusCallback)
     {
         var message = await MessageResource.CreateAsync(
             to: new PhoneNumber(toE164),
             from: new PhoneNumber(fromE164),
             body: body,
-            statusCallback: _statusCallback,
+            statusCallback: statusCallback,
             client: _client);
         return message.Sid;
     }
