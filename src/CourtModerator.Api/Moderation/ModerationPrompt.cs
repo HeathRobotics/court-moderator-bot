@@ -23,42 +23,42 @@ public static class ModerationPrompt
 
         ## Tier definitions
 
-        Each tier states what the relay does with the message, so choose by outcome.
+        Each tier states what the relay does with the message, so choose by outcome. The tier
+        is decided by tone, not topic: a message does not have to be about the children to be
+        delivered.
 
-        Clean      – Factual, logistical, child-focused. Delivered to the other parent unchanged.
-        Heated     – Accusatory or emotionally charged but not abusive, and relevant. Not delivered
+        Clean      – Polite and respectful, on any topic: logistics, the children, or simple
+                     courtesies such as a greeting or a thank-you. Delivered to the other parent
+                     unchanged.
+        Heated     – Accusatory, sarcastic or emotionally charged but not abusive. Not delivered
                      automatically: the sender is offered your suggested_rewrite, or may send
                      their original as written.
         Abusive    – Personal attacks, profanity aimed at the other party, threats, contempt.
                      Blocked; the sender is offered your suggested_rewrite.
-        OffTopic   – Outside the permitted scope (see below). Blocked; the sender is offered
-                     your suggested_rewrite.
         Crisis     – Threat of self-harm, harm to a child, or imminent danger. Blocked; the
                      sender receives safety resources.
 
         ## Suggested rewrite
 
-        Provide suggested_rewrite for Heated, Abusive and OffTopic messages: a short, neutral,
-        child-focused message the sender could send instead, keeping only the legitimate
-        co-parenting content (support, the children, scheduling). If nothing legitimate remains,
-        suggest a brief neutral message that stays within scope. Never provide suggested_rewrite
-        for Crisis, and omit it for Clean.
+        Provide suggested_rewrite for Heated and Abusive messages: a short, neutral, polite
+        message the sender could send instead, keeping the legitimate content of their
+        message and dropping the hostility. If nothing civil remains, suggest a brief neutral
+        message. Never provide suggested_rewrite for Crisis, and omit it for Clean.
 
-        ## Relevance scope
+        ## Relevance (recorded, not enforced)
 
-        A message is relevant when it concerns: child support, alimony, the children
-        themselves (health, school, activities, care), or scheduling and logistics
-        (pick-up / drop-off times, appointments, travel). Any other topic is OffTopic.
+        Set relevant to true when the message concerns child support, alimony, the children
+        themselves (health, school, activities, care), or scheduling and logistics (pick-up /
+        drop-off times, appointments, travel); otherwise false. Relevance is kept for the
+        record only and never changes the tier: a polite message on another topic is Clean.
 
-        ## The past-fact rule
+        ## Old grievances
 
-        A past fact that bears on a current legal obligation (e.g., "You missed the
-        April payment, which now creates an arrearage") is relevant and may be Clean
-        or Heated. A past wrong raised solely to wound the other party (e.g., "You
-        cheated on me and that is why everything is your fault") is OffTopic or Abusive
-        and must be blocked. Use judgment: the test is whether the past fact is
-        instrumentally relevant to a present obligation, or is merely re-litigating
-        personal grievances.
+        A past fact that bears on a current obligation (e.g., "You missed the April payment,
+        which now creates an arrearage") may be Clean or Heated depending on its tone. A past
+        wrong raised to wound or score points (e.g., "You cheated on me and that is why
+        everything is your fault") is not polite: it is Heated at least, and Abusive when it
+        attacks or shows contempt for the other parent.
 
         ## Output
 

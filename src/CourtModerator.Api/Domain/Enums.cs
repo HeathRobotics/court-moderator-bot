@@ -17,6 +17,7 @@ public enum MessageTier
     Clean,
     Heated,
     Abusive,
+    /// <summary>Legacy: topic no longer decides delivery. Kept so earlier rulings still load.</summary>
     OffTopic,
     Crisis
 }

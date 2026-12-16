@@ -168,9 +168,8 @@ public sealed class RephraseHandler
         try
         {
             var context = await ModerationContext.BuildAsync(_db, pending.CaseId, pending.Id, pending.FromPartyId, ct);
-            var ruling = RulingMapper.EnforceRelevance(
-                await _moderator.ModerateAsync(new ModerationRequest(rewrite, context), ct));
-            if (ruling is { Tier: MessageTier.Clean, Relevant: true })
+            var ruling = await _moderator.ModerateAsync(new ModerationRequest(rewrite, context), ct);
+            if (ruling.Tier == MessageTier.Clean)
                 return true;
 
             _logger.LogWarning("Suggested rewrite for message {MessageId} failed moderation ({Tier}); holding",

@@ -13,7 +13,7 @@ public static class SmsCopy
     public const string CrisisResources =
         "If you are in danger, call 911. National DV Hotline: call 1-800-799-7233 or text START to 88788. Suicide & Crisis Lifeline: call or text 988.";
 
-    /// <summary>Options for a blocked (Abusive/OffTopic) message: it can never be sent as written.</summary>
+    /// <summary>Options for a blocked (Abusive) message: it can never be sent as written.</summary>
     public const string RephraseOptions =
         "Reply 1 to write your own message, or 2 to send the suggested version.";
 
@@ -54,7 +54,7 @@ public static class SmsCopy
     }
 
     /// <summary>
-    /// Sent to the sender when a message is blocked (Abusive or OffTopic tier).
+    /// Sent to the sender when a message is blocked (Abusive tier).
     /// Includes the AI-suggested rewrite when one is available.
     /// </summary>
     public static string BlockedRephrase(string? suggestedRewrite)

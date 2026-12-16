@@ -225,13 +225,23 @@ public sealed class RephraseHandlerTests : IDisposable
         Assert.Equal(RecipientPhone, Assert.Single(_sms.Sent).To);
     }
 
+    [Fact]
+    public async Task CleanOffTopicRewriteIsDelivered()
+    {
+        var moderator = new FakeModerator(_ => new ModerationResult(MessageTier.Clean, false, "polite, off topic", null));
+        var (sender, pending) = await LoadAsync();
+
+        await Handler(moderator).HandleAsync(sender, pending, "2", CancellationToken.None);
+
+        Assert.Equal(RecipientPhone, Assert.Single(_sms.Sent).To);
+    }
+
     public static TheoryData<MessageTier, bool> FailingRulings => new()
     {
         { MessageTier.Heated, true },
         { MessageTier.Abusive, true },
-        { MessageTier.OffTopic, false },
         { MessageTier.Crisis, true },
-        { MessageTier.Clean, false },
+        { MessageTier.Heated, false },
     };
 
     [Theory]
@@ -258,9 +268,7 @@ public sealed class RephraseHandlerTests : IDisposable
         Assert.Equal("rewrite_failed_moderation", p.Str("reason"));
         Assert.Equal(Original, p.Str("originalText"));
         Assert.Equal(Rewrite, p.Str("suggestedRewrite"));
-        // The recorded tier is the effective one (irrelevant Clean/Heated count as OffTopic).
-        var effective = !relevant && tier is MessageTier.Clean or MessageTier.Heated ? MessageTier.OffTopic : tier;
-        Assert.Equal(effective.ToString(), p.Str("rewriteTier"));
+        Assert.Equal(tier.ToString(), p.Str("rewriteTier"));
     }
 
     [Fact]

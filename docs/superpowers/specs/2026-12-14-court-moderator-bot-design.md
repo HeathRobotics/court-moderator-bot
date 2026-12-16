@@ -12,11 +12,12 @@ logistics) without the abuse and without escalating each other.
 
 The system is an **AI moderator sitting in the middle of an SMS channel**. It
 does not merely soften tone; it **rules on whether a message is admitted at
-all**, on two bars: civil enough, and relevant to their actual situation.
-Clean messages pass. Heated ones get a coaching rewrite. Abusive or
-off-topic/grievance messages are **blocked** — they do not reach the other
-person — and the sender is asked to rephrase or accept a cleaned version. If a
-message cannot be made civil *and* relevant, it does not go through.
+all**, on one bar: is it civil? Polite messages pass on any topic (revised
+2026-12-16; topic was originally a second bar). Heated ones get a coaching
+rewrite. Abusive messages, including grievances raised to wound, are
+**blocked**. They do not reach the other person, and the sender is asked to
+rephrase or accept a cleaned version. If a message cannot be made civil, it
+does not go through.
 
 The channel itself refuses to carry abuse, so one party cannot wear the other
 down by brute force, and neither has to see the other's real phone number.
@@ -26,17 +27,18 @@ down by brute force, and neither has to see the other's real phone number.
 - A phone-number-addressable SMS relay between two parties in a case, routed
   through **one shared Twilio number per case**.
 - AI moderation on every outbound message with a three-tier outcome:
-  - **Clean** → relayed as-is.
+  - **Clean** (polite, on any topic) → relayed as-is.
   - **Heated / rude** → AI offers a rephrase; sender may still send their own
     (non-abusive) wording.
-  - **Abusive, or off-topic/grievance** → **blocked**; sender must rephrase or
-    accept the AI's cleaned version, or it is not delivered.
-- Relevance scope: support, alimony, the children, and scheduling/logistics.
-  The moderator keeps them on these topics.
+  - **Abusive** (including grievances raised to wound) → **blocked**; sender
+    must rephrase or accept the AI's cleaned version, or it is not delivered.
+- Relevance (support, alimony, the children, scheduling/logistics) is
+  **recorded** on every ruling but does not decide delivery: a polite
+  off-topic message is delivered (requester's call, 2026-12-16).
 - Relevance rule for the past: **a past fact that bears on a current
   obligation passes** ("you missed last month's support payment"); **a past
-  wrong raised to wound or score points is blocked** ("you cheated and wrecked
-  this family").
+  wrong raised to wound or score points is not polite**: Heated at least, and
+  blocked as Abusive when it attacks ("you cheated and wrecked this family").
 - Every stored message is tagged by authorship: **user-written** vs
   **AI-generated/cleaned**.
 - Logging defaults to **everything in the database**; users may decrease the
@@ -171,10 +173,11 @@ moderation runs**, given LLM latency vs. Twilio's fast-response expectation.
   that single line (my call, confirmed by requester).
 - **Moderation architecture:** inbound Twilio webhook → enqueue → background
   worker moderates, decides, relays, logs (Approach 2, requester's call).
-- **Moderation outcome model:** three tiers (clean / heated / abusive-or-
-  off-topic) plus a distinct **crisis** category (see below). Heated allows
-  the sender's own non-abusive wording; abusive/off-topic is a hard block with
-  rephrase-or-accept-cleanup.
+- **Moderation outcome model:** three tiers (clean / heated / abusive) plus a
+  distinct **crisis** category (see below). Heated allows the sender's own
+  non-abusive wording; abusive is a hard block with rephrase-or-accept-cleanup.
+  The original off-topic tier was dropped on 2026-12-16: tone, not topic,
+  decides delivery.
 - **Crisis/safety category (in v1).** Messages signaling threats of violence
   or self-harm are their own category: the message is blocked, crisis/DV
   hotline resources are surfaced to the sender, and the attempt is always

@@ -56,7 +56,7 @@ public sealed class ClaudeModeratorTests
     }
 
     // I7: the rubric must describe what the system actually does.
-    private static readonly string[] Tiers = ["Clean", "Heated", "Abusive", "OffTopic", "Crisis"];
+    private static readonly string[] Tiers = ["Clean", "Heated", "Abusive", "Crisis"];
 
     private static string Normalized(string text) =>
         System.Text.RegularExpressions.Regex.Replace(text, @"\s+", " ");
@@ -87,23 +87,34 @@ public sealed class ClaudeModeratorTests
         Assert.Contains("delivered", TierLine("Clean"), StringComparison.OrdinalIgnoreCase);
         Assert.Contains("as written", TierLine("Heated"), StringComparison.OrdinalIgnoreCase);
         Assert.Contains("blocked", TierLine("Abusive"), StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("blocked", TierLine("OffTopic"), StringComparison.OrdinalIgnoreCase);
         Assert.Contains("blocked", TierLine("Crisis"), StringComparison.OrdinalIgnoreCase);
         Assert.Contains("safety resources", ModerationPrompt.System, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]
-    public void PromptAsksForRewriteOnHeatedAbusiveOffTopicNeverCrisis()
+    public void PromptAsksForRewriteOnHeatedAndAbusiveNeverCrisis()
     {
         var prompt = Normalized(ModerationPrompt.System);
-        Assert.Contains("Provide suggested_rewrite for Heated, Abusive and OffTopic", prompt);
+        Assert.Contains("Provide suggested_rewrite for Heated and Abusive", prompt);
         Assert.Contains("Never provide suggested_rewrite for Crisis", prompt);
 
         using var schema = System.Text.Json.JsonDocument.Parse(AnthropicInvoker.RulingSchemaJson);
         var description = schema.RootElement.GetProperty("properties").GetProperty("suggested_rewrite")
             .GetProperty("description").GetString()!;
-        Assert.Contains("Heated, Abusive and OffTopic", description);
+        Assert.Contains("Heated and Abusive", description);
         Assert.Contains("never for Crisis", description, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // Topic does not decide delivery: polite messages on any subject are Clean.
+    [Fact]
+    public void OffTopicIsNotATierTheModelCanChoose()
+    {
+        using var schema = System.Text.Json.JsonDocument.Parse(AnthropicInvoker.RulingSchemaJson);
+        var tiers = schema.RootElement.GetProperty("properties").GetProperty("tier").GetProperty("enum")
+            .EnumerateArray().Select(e => e.GetString()).ToArray();
+        Assert.Equal(Tiers, tiers);
+        Assert.DoesNotContain("OffTopic", ModerationPrompt.System, StringComparison.Ordinal);
+        Assert.Contains("any topic", TierLine("Clean"), StringComparison.OrdinalIgnoreCase);
     }
 
     // I5: user text is fenced as data and context lines are labelled by speaker.
