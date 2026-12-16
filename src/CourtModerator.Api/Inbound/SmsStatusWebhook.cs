@@ -1,0 +1,80 @@
+using System.Globalization;
+using CourtModerator.Api.Data;
+using CourtModerator.Api.Domain;
+using CourtModerator.Api.Floor;
+using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+
+namespace CourtModerator.Api.Inbound;
+
+/// <summary>
+/// Handles POST /sms/status — Twilio's delivery-status callback for the texts that relay a
+/// message to the other parent (requested per send by TwilioSmsSender). Only the carrier's final
+/// verdict is recorded: on the message, and as a message.carrier_status floor event, so the
+/// evidence shows whether the other parent's phone actually received it.
+/// </summary>
+public static class SmsStatusWebhook
+{
+    // Final outcomes. queued / sending / sent / accepted are interim and may arrive out of order.
+    private static readonly HashSet<string> TerminalStatuses =
+        new(StringComparer.Ordinal) { "delivered", "undelivered", "failed" };
+
+    public static void MapSmsStatusWebhook(this WebApplication app)
+    {
+        app.MapPost("/sms/status", HandleAsync);
+    }
+
+    private static async Task<IResult> HandleAsync(
+        HttpRequest request,
+        AppDbContext db,
+        IAuditLog auditLog,
+        IConfiguration config,
+        ILogger<Program> logger,
+        CancellationToken ct)
+    {
+        var (rejection, form) = await TwilioRequest.ReadValidatedFormAsync(request, "/sms/status", config, logger, ct);
+        if (rejection is not null)
+            return rejection;
+
+        var sid = form.GetValueOrDefault("MessageSid", string.Empty);
+        var status = form.GetValueOrDefault("MessageStatus", string.Empty).ToLowerInvariant();
+        if (sid.Length == 0 || !TerminalStatuses.Contains(status))
+            return Results.Ok();
+
+        // Only relays are tracked; notices to the sender (blocked, rephrase options) are not.
+        var message = await db.Messages.SingleOrDefaultAsync(m => m.RelayMessageSid == sid, ct);
+        if (message is null)
+        {
+            logger.LogInformation("Status {Status} for untracked outbound {Sid}", status, sid);
+            return Results.Ok();
+        }
+
+        int? errorCode = int.TryParse(form.GetValueOrDefault("ErrorCode"), NumberStyles.None,
+            CultureInfo.InvariantCulture, out var code) ? code : null;
+
+        // Twilio may repeat a callback; record each verdict once.
+        if (message.CarrierStatus == status && message.CarrierErrorCode == errorCode)
+            return Results.Ok();
+
+        message.CarrierStatus = status;
+        message.CarrierErrorCode = errorCode;
+        message.CarrierStatusAt = DateTimeOffset.UtcNow;
+        if (status == "delivered" && message.DeliveryState == DeliveryState.Undelivered)
+            message.DeliveryState = DeliveryState.Delivered;
+        else if (status != "delivered" && message.DeliveryState == DeliveryState.Delivered)
+            message.DeliveryState = DeliveryState.Undelivered;
+
+        if (status != "delivered")
+            logger.LogWarning("Relay of message {MessageId} was {Status} (error {ErrorCode})",
+                message.Id, status, errorCode);
+
+        await db.SaveChangesAsync(ct);
+
+        var decision = await db.ModerationDecisions.FirstOrDefaultAsync(d => d.MessageId == message.Id, ct);
+        await auditLog.AppendAsync(message.CaseId, "message.carrier_status", MessageSnapshot.Build(message, decision), ct);
+
+        return Results.Ok();
+    }
+}

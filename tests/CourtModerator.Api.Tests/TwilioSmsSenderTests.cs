@@ -1,4 +1,5 @@
 using CourtModerator.Api.Sms;
+using Microsoft.Extensions.Configuration;
 using Twilio.Clients;
 using Twilio.Http;
 
@@ -18,9 +19,11 @@ public sealed class TwilioSmsSenderTests
         const string body = "Court hearing scheduled for 9am tomorrow.";
 
         var fakeClient = new FakeTwilioRestClient();
-        var sender = new TwilioSmsSender(fakeClient);
+        var sender = new TwilioSmsSender(fakeClient, Config(null));
 
-        await sender.SendAsync(from, to, body, CancellationToken.None);
+        var sid = await sender.SendAsync(from, to, body, CancellationToken.None);
+
+        Assert.Equal("SM_test", sid);
 
         Assert.Equal(1, fakeClient.RequestCount);
 
@@ -29,7 +32,25 @@ public sealed class TwilioSmsSenderTests
         Assert.Contains(postParams, kv => kv.Key == "To" && kv.Value == to);
         Assert.Contains(postParams, kv => kv.Key == "From" && kv.Value == from);
         Assert.Contains(postParams, kv => kv.Key == "Body" && kv.Value == body);
+        Assert.DoesNotContain(postParams, kv => kv.Key == "StatusCallback");
     }
+
+    [Fact]
+    public async Task AsksTwilioToReportDeliveryStatusToThePublicUrl()
+    {
+        var fakeClient = new FakeTwilioRestClient();
+        var sender = new TwilioSmsSender(fakeClient, Config("https://moderator.example.com/"));
+
+        await sender.SendAsync("+15550001111", "+15550002222", "hi", CancellationToken.None);
+
+        Assert.Contains(fakeClient.LastRequest!.PostParams,
+            kv => kv.Key == "StatusCallback" && kv.Value == "https://moderator.example.com/sms/status");
+    }
+
+    private static IConfiguration Config(string? webhookBaseUrl) =>
+        new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Twilio:WebhookBaseUrl"] = webhookBaseUrl })
+            .Build();
 
     // ── minimal fake ─────────────────────────────────────────────────────────
 

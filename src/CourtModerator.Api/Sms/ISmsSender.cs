@@ -6,5 +6,9 @@ namespace CourtModerator.Api.Sms;
 /// </summary>
 public interface ISmsSender
 {
-    Task SendAsync(string fromE164, string toE164, string body, CancellationToken ct);
+    /// <summary>
+    /// Hands the message to the provider. Returns the provider's message SID, which the
+    /// provider's delivery-status callback (POST /sms/status) later reports against.
+    /// </summary>
+    Task<string?> SendAsync(string fromE164, string toE164, string body, CancellationToken ct);
 }

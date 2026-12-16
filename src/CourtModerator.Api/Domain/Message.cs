@@ -16,6 +16,14 @@ public class Message
     public DateTimeOffset? DeliveredAt { get; set; }
     public DateTimeOffset? RephraseResolvedAt { get; set; }
 
+    /// <summary>Provider SID of the outbound text that relayed this message to the recipient.</summary>
+    public string? RelayMessageSid { get; set; }
+    /// <summary>The carrier's final verdict on the relay: delivered, undelivered or failed.</summary>
+    public string? CarrierStatus { get; set; }
+    /// <summary>Provider error code for an undelivered or failed relay (e.g. 30034).</summary>
+    public int? CarrierErrorCode { get; set; }
+    public DateTimeOffset? CarrierStatusAt { get; set; }
+
     public Case? Case { get; set; }
     public Party? FromParty { get; set; }
     public Party? ToParty { get; set; }
