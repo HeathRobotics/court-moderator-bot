@@ -24,13 +24,13 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
             "properties": {
                 "tier": {
                     "type": "string",
-                    "enum": ["Clean","Heated","Abusive","OffTopic","Crisis"]
+                    "enum": ["Clean","Heated","Abusive","Crisis"]
                 },
                 "relevant": { "type": "boolean" },
                 "rationale": { "type": "string" },
                 "suggested_rewrite": {
                     "type": "string",
-                    "description": "Neutral, in-scope rewrite the sender may send instead. Provide for Heated, Abusive and OffTopic; omit for Clean and never for Crisis."
+                    "description": "Neutral, polite rewrite the sender may send instead. Provide for Heated and Abusive; omit for Clean and never for Crisis."
                 }
             },
             "required": ["tier","relevant","rationale"],

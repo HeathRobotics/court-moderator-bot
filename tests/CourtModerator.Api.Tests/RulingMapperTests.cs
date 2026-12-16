@@ -13,7 +13,6 @@ public sealed class RulingMapperTests
     [InlineData("Clean",    true)]
     [InlineData("Heated",   true)]
     [InlineData("Abusive",  false)]
-    [InlineData("OffTopic", false)]
     [InlineData("Crisis",   false)]
     public void MapsAllTiers(string tierStr, bool relevant)
     {
@@ -62,20 +61,20 @@ public sealed class RulingMapperTests
     [Theory]
     [InlineData("Clean")]
     [InlineData("Heated")]
-    public void IrrelevantCleanOrHeatedBecomesOffTopic(string tierStr)
+    public void OffTopicRulingKeepsItsToneTier(string tierStr)
     {
-        var json = $$"""{"tier":"{{tierStr}}","relevant":false,"rationale":"about the new boyfriend","suggested_rewrite":"x"}""";
+        // Topic no longer decides delivery: a polite off-topic message stays Clean.
+        var json = $$"""{"tier":"{{tierStr}}","relevant":false,"rationale":"about the weekend","suggested_rewrite":"x"}""";
 
         var result = RulingMapper.Map(json);
 
-        Assert.Equal(MessageTier.OffTopic, result.Tier);
+        Assert.Equal(Enum.Parse<MessageTier>(tierStr), result.Tier);
         Assert.False(result.Relevant);
     }
 
     [Theory]
     [InlineData("Abusive")]
     [InlineData("Crisis")]
-    [InlineData("OffTopic")]
     public void IrrelevantSevereTiersAreKept(string tierStr)
     {
         var json = $$"""{"tier":"{{tierStr}}","relevant":false,"rationale":"r"}""";

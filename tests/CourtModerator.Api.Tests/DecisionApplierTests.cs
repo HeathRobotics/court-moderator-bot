@@ -468,19 +468,18 @@ public sealed class DecisionApplierTests : IDisposable
     }
 
     [Fact]
-    public async Task IrrelevantCleanRulingIsBlockedAsOffTopic()
+    public async Task PoliteOffTopicMessageIsDelivered()
     {
         var moderator = new FakeModerator(_ =>
-            new ModerationResult(MessageTier.Clean, false, "Not about the children", "Stick to pick-up times."));
+            new ModerationResult(MessageTier.Clean, false, "A friendly greeting, not about the children", null));
 
         await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
 
-        var sms = Assert.Single(_smsSender.Sent);
-        Assert.Equal(PartyAPhone, sms.To);
         var msg = await ReloadMessageAsync();
-        Assert.Equal(DeliveryState.Blocked, msg.DeliveryState);
-        Assert.Equal(MessageTier.OffTopic, msg.Tier);
-        Assert.DoesNotContain("message.delivered", await AuditEventTypesAsync());
+        Assert.Equal(DeliveryState.Delivered, msg.DeliveryState);
+        Assert.Equal(MessageTier.Clean, msg.Tier);
+        Assert.Contains("message.delivered", await AuditEventTypesAsync());
+        Assert.DoesNotContain(_smsSender.Sent, s => s.To == PartyAPhone);
     }
 
     // -------------------------------------------------------------------------

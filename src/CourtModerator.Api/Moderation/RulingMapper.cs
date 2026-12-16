@@ -50,15 +50,7 @@ public static class RulingMapper
         if (tier == MessageTier.Crisis)
             suggestedRewrite = null;
 
-        return EnforceRelevance(new ModerationResult(tier, relevant, rationale, suggestedRewrite));
+        // Relevance is recorded but no longer decides delivery: tone alone sets the tier.
+        return new ModerationResult(tier, relevant, rationale, suggestedRewrite);
     }
-
-    /// <summary>
-    /// Only relevant messages may be delivered or offered "send as written": an irrelevant
-    /// Clean or Heated ruling is treated as OffTopic. Abusive, OffTopic and Crisis are kept.
-    /// </summary>
-    public static ModerationResult EnforceRelevance(ModerationResult result) =>
-        !result.Relevant && result.Tier is MessageTier.Clean or MessageTier.Heated
-            ? result with { Tier = MessageTier.OffTopic }
-            : result;
 }

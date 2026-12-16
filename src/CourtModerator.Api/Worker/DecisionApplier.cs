@@ -103,7 +103,7 @@ public sealed class DecisionApplier
         try
         {
             // Enforced here too (not only in RulingMapper) so no IModerator can bypass it.
-            result = RulingMapper.EnforceRelevance(await _moderator.ModerateAsync(request, ct));
+            result = await _moderator.ModerateAsync(request, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -148,7 +148,7 @@ public sealed class DecisionApplier
                 break;
 
             case MessageTier.Abusive:
-            case MessageTier.OffTopic:
+            case MessageTier.OffTopic: // legacy: no longer produced by the moderator
                 await ApplyBlockedAsync(message, decision, @case.Id, twilioNumber, senderParty, ct);
                 break;
 
