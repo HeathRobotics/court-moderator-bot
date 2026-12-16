@@ -3,6 +3,7 @@ using CourtModerator.Api.Data;
 using CourtModerator.Api.Floor;
 using CourtModerator.Api.Inbound;
 using CourtModerator.Api.Moderation;
+using CourtModerator.Api.Portal;
 using CourtModerator.Api.Sms;
 using CourtModerator.Api.Worker;
 using Microsoft.EntityFrameworkCore;
@@ -60,6 +61,11 @@ if (app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
     using var scope = app.Services.CreateScope();
     scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.Migrate();
 }
+
+// Public pages (wwwroot): home, sign-up, privacy policy and terms, served at extensionless paths
+// because A2P 10DLC campaign reviewers are given these exact URLs.
+app.UsePublicPages();
+app.UseStaticFiles();
 
 app.MapGet("/health", () => "ok");
 app.MapSmsWebhook();

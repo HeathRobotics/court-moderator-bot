@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign up | Court Moderator</title>
+<meta name="description" content="Sign up for Court Moderator with an invitation or join code.">
+<link rel="stylesheet" href="/site.css">
+</head>
+<body>
+<header class="site"><div class="bar">
+  <a class="brand" href="/">Court Moderator</a>
+  <nav><a href="/signup">Sign up</a> &nbsp; <a href="/privacy">Privacy Policy</a> &nbsp; <a href="/terms">Terms</a></nav>
+</div></header>
+<main>
+<h1>Sign up</h1>
+<p class="lede">Court Moderator is invitation-only during our pilot. Use the invitation code you were given to start a case, or the join code the other parent shared with you to join theirs.</p>
+
+<form id="signup" class="card" novalidate>
+  <label for="code">Invitation or join code</label>
+  <input id="code" name="code" type="text" autocomplete="off" required>
+
+  <label for="name">Your name</label>
+  <input id="name" name="name" type="text" autocomplete="name" required>
+  <p class="hint">Shown to the other parent in delivery receipts and notices.</p>
+
+  <label for="phone">Your mobile number</label>
+  <input id="phone" name="phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="(555) 555-0123" required>
+
+  <div class="consent">
+    <input id="consent" name="consent" type="checkbox" required>
+    <label for="consent">I agree to receive text messages from Court Moderator (court-moderator-bot) at this number about my case, including messages relayed from the other parent, delivery receipts, moderation notices and one-time login codes. Message frequency varies. Msg &amp; data rates may apply. Reply HELP for help, STOP to opt out. See our <a href="/privacy">Privacy Policy</a> and <a href="/terms">Terms and Conditions</a>.</label>
+  </div>
+  <p class="hint">Agreeing is optional and not a condition of any purchase, but the service works only by text, so it is required to use it.</p>
+
+  <button type="submit">Text me a sign-in code</button>
+  <p id="error" class="notice" role="alert" hidden></p>
+  <p id="pilot" class="notice" role="status" hidden>Thanks. Sign-up opens to invited parents as soon as our text messaging registration is approved by phone carriers. Nothing has been sent or saved.</p>
+</form>
+
+<h2>What happens next</h2>
+<ol class="steps">
+  <li>
+    <strong>We text you a 6-digit code</strong> from (207) 531-5825, and you enter it on the next screen to confirm the number is yours:
+    <div class="sms">Court Moderator: your sign-in code is 482913. It expires in 10 minutes. If you didn&rsquo;t request it, ignore this text.</div>
+    <div class="card"><label for="otp-demo">Enter the code we texted to (555) 555-0123</label><input id="otp-demo" type="text" disabled value="482913"> <p class="hint">Example screen.</p></div>
+  </li>
+  <li>
+    <strong>You are signed up</strong> and receive this confirmation:
+    <div class="sms">Court Moderator: you&rsquo;re signed up for case messages. Msg frequency varies. Msg &amp; data rates may apply. Reply HELP for help, STOP to opt out.</div>
+    <div class="card"><strong>You&rsquo;re in.</strong> If you started a case, share your join code with the other parent. Text the other parent at (207) 531-5825; every message is moderated before it is delivered. <p class="hint">Example screen.</p></div>
+  </li>
+</ol>
+
+<h2>Joining by text instead</h2>
+<p>The other parent can also join without the website by texting <strong>JOIN</strong> followed by their join code to (207) 531-5825, for example <code>JOIN 731846</code>. Texting JOIN is their agreement to receive case messages; they receive the confirmation above, with the same HELP and STOP instructions. We never text anyone who has not signed up or texted JOIN themselves.</p>
+</main>
+<script>
+  document.getElementById("signup").addEventListener("submit", function (event) {
+    event.preventDefault();
+    var form = event.target;
+    var error = document.getElementById("error");
+    var missing = !form.code.value.trim() || !form.name.value.trim() || !form.phone.value.trim();
+    error.hidden = true;
+    if (missing) { error.textContent = "Please fill in every field."; error.hidden = false; return; }
+    if (!form.consent.checked) { error.textContent = "Please agree to receive text messages to continue."; error.hidden = false; return; }
+    document.getElementById("pilot").hidden = false;
+  });
+</script>
+<footer class="site"><div class="bar">
+  <span class="hint">Court Moderator (court-moderator-bot) &middot; Text HELP to (207) 531-5825 for help, STOP to opt out.</span>
+  <a href="/privacy">Privacy Policy</a> <a href="/terms">Terms and Conditions</a>
+</div></footer>
+</body>
+</html>
