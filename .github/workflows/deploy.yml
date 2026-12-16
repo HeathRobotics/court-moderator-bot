@@ -1,0 +1,75 @@
+name: Deploy
+
+# Every push to main is tested and, if green, shipped: infrastructure (Bicep), then the API image.
+# First-time setup is infra/bootstrap.sh; see docs/deploy.md.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**/*.md', 'docs/**', '.claude/**']
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  deploy:
+    name: Deploy to Azure
+    needs: ci
+    runs-on: ubuntu-latest
+    environment: production
+    env:
+      RG: ${{ vars.AZURE_RESOURCE_GROUP }}
+      REGISTRY: acrheathrobotics
+      IMAGE: acrheathrobotics.azurecr.io/court-moderator-api:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Build and push the API image
+        run: |
+          az acr login --name "$REGISTRY"
+          docker build -t "$IMAGE" .
+          docker push "$IMAGE"
+
+      - name: Deploy infrastructure and the new image (Bicep)
+        run: |
+          az deployment group create \
+            --resource-group "$RG" \
+            --name "courtmod-${{ github.run_number }}" \
+            --template-file infra/main.bicep \
+            --parameters \
+              apiImage="$IMAGE" \
+              sqlAdminGroupName="${{ vars.SQL_ADMIN_GROUP_NAME }}" \
+              sqlAdminGroupObjectId="${{ vars.SQL_ADMIN_GROUP_ID }}" \
+              managedCertificateId="${{ vars.MANAGED_CERTIFICATE_ID }}" \
+            --query properties.outputs -o json > outputs.json
+          echo "APIFQDN=$(jq -r .apiFqdn.value outputs.json)" >> "$GITHUB_ENV"
+
+      - name: Smoke test
+        run: |
+          for i in $(seq 1 12); do
+            curl -fsS "https://$APIFQDN/health" && exit 0
+            sleep 10
+          done
+          echo "Health check failed" && exit 1
+
+      - name: Summary
+        run: |
+          {
+            echo "### Court Moderator deployed"
+            echo "- Webhook: https://${{ vars.MANAGED_CERTIFICATE_ID != '' && 'moderator.heathrobotics.io' || env.APIFQDN }}/sms/inbound"
+            echo "- Image: \`$IMAGE\`"
+          } >> "$GITHUB_STEP_SUMMARY"

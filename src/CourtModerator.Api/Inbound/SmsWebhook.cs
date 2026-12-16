@@ -55,7 +55,12 @@ public static class SmsWebhook
             requestUrl = $"{request.Scheme}://{request.Host}/sms/inbound";
         }
 
-        // Read form body for signature computation
+        // Read form body for signature computation. Twilio always posts a form; anything else is not Twilio.
+        if (!request.HasFormContentType)
+        {
+            return Results.BadRequest();
+        }
+
         var form = await request.ReadFormAsync(ct);
         var postParams = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var key in form.Keys)
@@ -64,7 +69,8 @@ public static class SmsWebhook
         }
 
         var twilioSignature = request.Headers["X-Twilio-Signature"].ToString();
-        if (!validator.Validate(requestUrl, postParams, twilioSignature))
+        // The Twilio validator throws on an empty signature rather than returning false.
+        if (string.IsNullOrEmpty(twilioSignature) || !validator.Validate(requestUrl, postParams, twilioSignature))
         {
             return Results.StatusCode(StatusCodes.Status403Forbidden);
         }

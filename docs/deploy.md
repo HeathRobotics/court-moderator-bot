@@ -1,0 +1,84 @@
+# Deploying Court Moderator to Azure
+
+Public webhook: `https://moderator.heathrobotics.io/sms/inbound`
+
+## What runs where
+
+| Piece | Azure resource | Notes |
+|---|---|---|
+| API + moderation worker | Container App `ca-courtmod-api` (Consumption) | Scales to **zero** after 30 idle minutes; an inbound text wakes it. **Max 1 replica** (the audit-floor lock is process-wide). |
+| Database | Azure SQL **Basic** `courtmoderator` (Central US — East US refuses new SQL servers) | Always on. Twilio does not retry a timed-out webhook, so the database must never be paused when a text arrives. Passwordless (Entra only). |
+| Secrets | Key Vault `kv-courtmod-*` | Written by the operator only; the app reads them through its managed identity. |
+| Images | Shared registry `acrheathrobotics` | |
+| Logs | Log Analytics, 1 GB/day cap, 30-day retention | |
+| DNS | `heathrobotics.io` zone in `rg-heathrobotics-shared` | CNAME `moderator` + TXT `asuid.moderator`; free managed TLS certificate. |
+
+Resource group: `rg-court-moderator` (East US). Expected Azure cost: about $5–7/month, mostly the SQL Basic database.
+
+## First-time setup
+
+### 1. Bootstrap (once)
+Needs `az login` (subscription Owner), `gh auth login` (repo admin) and `jq`.
+
+```bash
+./infra/bootstrap.sh
+```
+
+This creates the resource group, the SQL admin group (you + the app identity), the base infrastructure without the app, AcrPull on the shared registry, the GitHub Actions deployer (OIDC — no stored credentials), and the `production` GitHub environment with its secrets and variables.
+
+### 2. Add the secrets to Key Vault
+Run these yourself, so the keys never pass through chat, logs or GitHub. `read -s` keeps them out of shell history.
+
+```bash
+KV=$(az keyvault list -g rg-court-moderator --query "[0].name" -o tsv)
+read -rs -p "Twilio Account SID: " v && az keyvault secret set --vault-name "$KV" -n twilio-account-sid --value "$v" -o none; echo
+read -rs -p "Twilio Auth Token: "  v && az keyvault secret set --vault-name "$KV" -n twilio-auth-token  --value "$v" -o none; echo
+read -rs -p "Anthropic API key: "  v && az keyvault secret set --vault-name "$KV" -n anthropic-api-key  --value "$v" -o none; echo
+unset v
+```
+
+Rotate a secret by setting a new version, then restart the app (`az containerapp revision restart`), or just let the next deploy pick it up.
+
+### 3. Deploy
+Merge to `main`, or run it by hand:
+
+```bash
+gh workflow run deploy.yml -R HeathRobotics/court-moderator-bot
+```
+
+The workflow runs tests, builds and pushes the image, deploys Bicep (which applies EF migrations on app start), and hits `/health`.
+
+### 4. Attach the domain (once, after the first deploy)
+```bash
+./infra/bind-domain.sh
+```
+
+### 5. Create the first case
+There is no sign-up flow until Plan 2. Fill in `infra/seed-case.sql`, then:
+
+```bash
+SQL=$(az sql server list -g rg-court-moderator --query "[0].name" -o tsv)
+MYIP=$(curl -fsS https://api.ipify.org)
+az sql server firewall-rule create -g rg-court-moderator -s "$SQL" -n operator-temp --start-ip-address "$MYIP" --end-ip-address "$MYIP" -o none
+sqlcmd -S "$SQL.database.windows.net" -d courtmoderator --authentication-method ActiveDirectoryDefault -i infra/seed-case.sql
+az sql server firewall-rule delete -g rg-court-moderator -s "$SQL" -n operator-temp
+```
+
+`sqlcmd` here is the Go version (`brew install sqlcmd`); it signs in with your `az login`.
+
+### 6. Twilio
+1. Buy a US number for the case.
+2. Register **A2P 10DLC**: a brand plus a campaign under a Messaging Service, and add the number to that service. This takes days to weeks, and carriers filter unregistered traffic, so start early.
+3. On the Messaging Service (or the number), set **"A message comes in"** to Webhook, `POST`, `https://moderator.heathrobotics.io/sms/inbound`.
+4. Text the case number from one party's phone; it should arrive (moderated) on the other's.
+
+### 7. Prove the Claude schema against the live API (once)
+```bash
+CM_LIVE_ANTHROPIC=1 ANTHROPIC_API_KEY=... dotnet test --filter LiveAnthropicSmokeTests
+```
+
+## Day to day
+- **Deploy:** merge to `main`.
+- **Logs:** Azure portal → `ca-courtmod-api` → Log stream, or Log Analytics (`ContainerAppConsoleLogs_CL`).
+- **Cold start:** the first text after an idle period wakes the app, which takes a few seconds and stays within Twilio's 15-second limit. If cold starts ever cause trouble, set `minReplicas: 1` in `infra/main.bicep` (a few dollars a month).
+- **Never raise `maxReplicas` above 1** until the audit floor gets a database-level lock (`sp_getapplock`).

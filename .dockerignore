@@ -1,0 +1,11 @@
+**/bin
+**/obj
+**/.vs
+tests
+docs
+infra
+.git
+.github
+.claude
+.superpowers
+*.md
