@@ -39,6 +39,12 @@ down by brute force, and neither has to see the other's real phone number.
   obligation passes** ("you missed last month's support payment"); **a past
   wrong raised to wound or score points is not polite**: Heated at least, and
   blocked as Abusive when it attacks ("you cheated and wrecked this family").
+- **Delivery is confirmed, not assumed** (added 2026-12-16): each relay asks
+  Twilio for a status callback (`POST /sms/status`). The carrier's final verdict
+  (delivered / undelivered / failed, with error code) is stored on the message
+  and appended to the evidence floor; an undelivered relay becomes
+  **Undelivered**, so the record never claims the other parent received a text
+  the carrier rejected.
 - Every stored message is tagged by authorship: **user-written** vs
   **AI-generated/cleaned**.
 - Logging defaults to **everything in the database**; users may decrease the

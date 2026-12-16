@@ -32,8 +32,11 @@ public enum DeliveryState
 {
     /// <summary>Persisted by the webhook; not yet moderated. Re-enqueued on worker startup.</summary>
     Received,
+    /// <summary>Handed to the carrier. CarrierStatus confirms it once the carrier reports back.</summary>
     Delivered,
     Blocked,
     Held,
-    PendingRephrase
+    PendingRephrase,
+    /// <summary>Relayed, but the carrier reported it undelivered or failed (see CarrierErrorCode).</summary>
+    Undelivered
 }

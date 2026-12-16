@@ -7,7 +7,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
-using Twilio.Security;
 
 namespace CourtModerator.Api.Inbound;
 
@@ -35,45 +34,9 @@ public static class SmsWebhook
         CancellationToken ct)
     {
         // ── 1. Validate Twilio signature ──────────────────────────────────
-        // Never validate with an empty key: an HMAC over an empty key is forgeable.
-        var authToken = config["Twilio:AuthToken"];
-        if (string.IsNullOrEmpty(authToken))
-        {
-            logger.LogError("Twilio:AuthToken is not configured; rejecting inbound webhook.");
-            return Results.StatusCode(StatusCodes.Status403Forbidden);
-        }
-        var validator = new RequestValidator(authToken);
-
-        var webhookBaseUrl = config["Twilio:WebhookBaseUrl"];
-        string requestUrl;
-        if (!string.IsNullOrWhiteSpace(webhookBaseUrl))
-        {
-            requestUrl = $"{webhookBaseUrl.TrimEnd('/')}/sms/inbound";
-        }
-        else
-        {
-            requestUrl = $"{request.Scheme}://{request.Host}/sms/inbound";
-        }
-
-        // Read form body for signature computation. Twilio always posts a form; anything else is not Twilio.
-        if (!request.HasFormContentType)
-        {
-            return Results.BadRequest();
-        }
-
-        var form = await request.ReadFormAsync(ct);
-        var postParams = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var key in form.Keys)
-        {
-            postParams[key] = form[key].ToString();
-        }
-
-        var twilioSignature = request.Headers["X-Twilio-Signature"].ToString();
-        // The Twilio validator throws on an empty signature rather than returning false.
-        if (string.IsNullOrEmpty(twilioSignature) || !validator.Validate(requestUrl, postParams, twilioSignature))
-        {
-            return Results.StatusCode(StatusCodes.Status403Forbidden);
-        }
+        var (rejection, postParams) = await TwilioRequest.ReadValidatedFormAsync(request, "/sms/inbound", config, logger, ct);
+        if (rejection is not null)
+            return rejection;
 
         // ── 2. Extract Twilio params ──────────────────────────────────────
         var from = postParams.GetValueOrDefault("From", string.Empty);

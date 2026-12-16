@@ -99,6 +99,8 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
                 ["Twilio:AccountSid"] = "ACtest00000000000000000000000000000",
                 // Override webhook base URL so signature is computed against http://localhost
                 ["Twilio:WebhookBaseUrl"] = "http://localhost",
+                // Keep the status callback's wait for a not-yet-saved relay short in tests.
+                ["Twilio:StatusMatchWaitMs"] = "1500",
             });
         });
 

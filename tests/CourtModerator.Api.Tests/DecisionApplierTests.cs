@@ -167,6 +167,8 @@ public sealed class DecisionApplierTests : IDisposable
         Assert.Equal(OriginalText, msg.FinalText);
         Assert.Equal(Authorship.User, msg.Authorship);
         Assert.NotNull(msg.DeliveredAt);
+        Assert.Equal(_smsSender.LastRelaySid, msg.RelayMessageSid);
+        Assert.Equal(PartyBPhone, Assert.Single(_smsSender.RelayedTo));
 
         // Audit
         var events = await AuditEventTypesAsync();
@@ -189,6 +191,7 @@ public sealed class DecisionApplierTests : IDisposable
         var sms = _smsSender.Sent[0];
         Assert.Equal(PartyAPhone, sms.To);
         Assert.NotEqual(PartyBPhone, sms.To);
+        Assert.Empty(_smsSender.RelayedTo); // notices are not delivery-tracked
 
         // Message state
         var msg = await ReloadMessageAsync();

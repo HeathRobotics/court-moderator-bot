@@ -63,6 +63,7 @@ if (app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
 
 app.MapGet("/health", () => "ok");
 app.MapSmsWebhook();
+app.MapSmsStatusWebhook();
 
 app.Run();
 

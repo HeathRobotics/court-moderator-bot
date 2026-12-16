@@ -6,5 +6,12 @@ namespace CourtModerator.Api.Sms;
 /// </summary>
 public interface ISmsSender
 {
-    Task SendAsync(string fromE164, string toE164, string body, CancellationToken ct);
+    /// <summary>Sends a notice (help, rephrase options, blocked). Delivery is not tracked.</summary>
+    Task<string?> SendAsync(string fromE164, string toE164, string body, CancellationToken ct);
+
+    /// <summary>
+    /// Relays a message to the other parent and asks the provider to report its delivery status
+    /// to POST /sms/status. Returns the provider's message SID, which that report refers to.
+    /// </summary>
+    Task<string?> RelayAsync(string fromE164, string toE164, string body, CancellationToken ct);
 }
