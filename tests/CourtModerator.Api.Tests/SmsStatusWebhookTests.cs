@@ -1,0 +1,182 @@
+using System.Net;
+using System.Net.Http;
+using CourtModerator.Api.Data;
+using CourtModerator.Api.Domain;
+using CourtModerator.Api.Floor;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace CourtModerator.Api.Tests;
+
+/// <summary>
+/// POST /sms/status: Twilio's delivery-status callback for relayed messages. The carrier's final
+/// verdict (delivered / undelivered / failed) is recorded on the message and in the floor.
+/// </summary>
+[Collection(WebHostCollection.Name)]
+public sealed class SmsStatusWebhookTests : IAsyncLifetime
+{
+    private const string RelaySid = "SMrelay0000000000000000000000000001";
+    private readonly SmsWebhookFactory _factory = new();
+    private Guid _messageId;
+
+    public async Task InitializeAsync()
+    {
+        await _factory.SeedAsync();
+        await using var db = Db();
+        var from = await db.Parties.SingleAsync(p => p.PhoneE164 == _factory.PartyAPhone);
+        var to = await db.Parties.SingleAsync(p => p.PhoneE164 == _factory.PartyBPhone);
+        _messageId = Guid.NewGuid();
+        db.Messages.Add(new Message
+        {
+            Id = _messageId,
+            CaseId = _factory.CaseId,
+            FromPartyId = from.Id,
+            ToPartyId = to.Id,
+            ProviderMessageSid = "SMinbound000000000000000000000000001",
+            OriginalText = "Pick-up at 5?",
+            FinalText = "Pick-up at 5?",
+            Authorship = Authorship.User,
+            Tier = MessageTier.Clean,
+            DeliveryState = DeliveryState.Delivered,
+            CreatedAt = DateTimeOffset.UtcNow.AddSeconds(-10),
+            DeliveredAt = DateTimeOffset.UtcNow.AddSeconds(-9),
+            RelayMessageSid = RelaySid,
+        });
+        await db.SaveChangesAsync();
+    }
+
+    public Task DisposeAsync()
+    {
+        _factory.Dispose();
+        return Task.CompletedTask;
+    }
+
+    private AppDbContext Db() => _factory.Services.CreateScope().ServiceProvider.GetRequiredService<AppDbContext>();
+
+    private async Task<HttpResponseMessage> PostStatusAsync(
+        string status, string? errorCode = null, string sid = RelaySid, bool validSignature = true)
+    {
+        var form = new Dictionary<string, string>
+        {
+            ["MessageSid"] = sid,
+            ["MessageStatus"] = status,
+            ["To"] = _factory.PartyBPhone,
+            ["From"] = _factory.TwilioNumber,
+        };
+        if (errorCode is not null) form["ErrorCode"] = errorCode;
+
+        var request = new HttpRequestMessage(HttpMethod.Post, "/sms/status")
+        {
+            Content = new FormUrlEncodedContent(form),
+        };
+        request.Headers.Add("X-Twilio-Signature",
+            validSignature ? _factory.ComputeSignature("http://localhost/sms/status", form) : "invalid-signature");
+        return await _factory.CreateClient().SendAsync(request);
+    }
+
+    private async Task<Message> MessageAsync()
+    {
+        await using var db = Db();
+        return await db.Messages.SingleAsync(m => m.Id == _messageId);
+    }
+
+    private async Task<List<AuditEntry>> CarrierEventsAsync()
+    {
+        await using var db = Db();
+        return await db.AuditEntries.Where(e => e.EventType == "message.carrier_status").ToListAsync();
+    }
+
+    [Fact]
+    public async Task DeliveredCallbackConfirmsDelivery()
+    {
+        var response = await PostStatusAsync("delivered");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var m = await MessageAsync();
+        Assert.Equal(DeliveryState.Delivered, m.DeliveryState);
+        Assert.Equal("delivered", m.CarrierStatus);
+        Assert.Null(m.CarrierErrorCode);
+        Assert.NotNull(m.CarrierStatusAt);
+
+        var p = SnapshotAssert.Snapshot(Assert.Single(await CarrierEventsAsync()));
+        Assert.Equal("delivered", p.Str("carrierStatus"));
+        Assert.Equal(RelaySid, p.Str("relayMessageSid"));
+    }
+
+    [Theory]
+    [InlineData("undelivered", "30034")]
+    [InlineData("failed", "30006")]
+    public async Task UndeliveredOrFailedCallbackMarksMessageUndelivered(string status, string errorCode)
+    {
+        var response = await PostStatusAsync(status, errorCode);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var m = await MessageAsync();
+        Assert.Equal(DeliveryState.Undelivered, m.DeliveryState);
+        Assert.Equal(status, m.CarrierStatus);
+        Assert.Equal(int.Parse(errorCode), m.CarrierErrorCode);
+
+        var p = SnapshotAssert.Snapshot(Assert.Single(await CarrierEventsAsync()));
+        Assert.Equal("Undelivered", p.Str("deliveryState"));
+        Assert.Equal(errorCode, p.Str("carrierErrorCode"));
+    }
+
+    [Theory]
+    [InlineData("queued")]
+    [InlineData("sent")]
+    [InlineData("accepted")]
+    public async Task InterimStatusesAreIgnored(string status)
+    {
+        var response = await PostStatusAsync(status);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var m = await MessageAsync();
+        Assert.Null(m.CarrierStatus);
+        Assert.Equal(DeliveryState.Delivered, m.DeliveryState);
+        Assert.Empty(await CarrierEventsAsync());
+    }
+
+    [Fact]
+    public async Task RepeatedCallbackIsRecordedOnce()
+    {
+        await PostStatusAsync("undelivered", "30034");
+        var response = await PostStatusAsync("undelivered", "30034");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Single(await CarrierEventsAsync());
+    }
+
+    [Fact]
+    public async Task UnknownSidIsAcknowledgedAndIgnored()
+    {
+        // Notices to the sender (blocked, rephrase options) are not tracked.
+        var response = await PostStatusAsync("undelivered", "30034", sid: "SMnotice00000000000000000000000001");
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Null((await MessageAsync()).CarrierStatus);
+        Assert.Empty(await CarrierEventsAsync());
+    }
+
+    [Fact]
+    public async Task BadSignatureIsRejected()
+    {
+        var response = await PostStatusAsync("undelivered", "30034", validSignature: false);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Null((await MessageAsync()).CarrierStatus);
+    }
+
+    [Fact]
+    public async Task MissingSignatureIsRejected()
+    {
+        var content = new FormUrlEncodedContent(new Dictionary<string, string>
+        {
+            ["MessageSid"] = RelaySid,
+            ["MessageStatus"] = "delivered",
+        });
+
+        var response = await _factory.CreateClient().PostAsync("/sms/status", content);
+
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+    }
+}

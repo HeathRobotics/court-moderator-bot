@@ -178,7 +178,8 @@ public sealed class DecisionApplier
         {
             try
             {
-                await _smsSender.SendAsync(twilioNumber, recipientParty.PhoneE164, message.OriginalText, ct);
+                message.RelayMessageSid =
+                    await _smsSender.SendAsync(twilioNumber, recipientParty.PhoneE164, message.OriginalText, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {

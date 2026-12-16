@@ -10,7 +10,7 @@ internal static class SnapshotAssert
     [
         "messageId", "caseId", "fromPartyId", "toPartyId", "originalText", "finalText", "authorship",
         "tier", "relevant", "rationale", "suggestedRewrite", "modelId", "deliveryState", "createdAt",
-        "deliveredAt",
+        "deliveredAt", "relayMessageSid", "carrierStatus", "carrierErrorCode", "carrierStatusAt",
     ];
 
     /// <summary>Parses the payload and asserts every snapshot field is present (null allowed).</summary>

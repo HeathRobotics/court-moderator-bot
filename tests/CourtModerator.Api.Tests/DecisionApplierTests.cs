@@ -167,6 +167,7 @@ public sealed class DecisionApplierTests : IDisposable
         Assert.Equal(OriginalText, msg.FinalText);
         Assert.Equal(Authorship.User, msg.Authorship);
         Assert.NotNull(msg.DeliveredAt);
+        Assert.Equal(_smsSender.LastSid, msg.RelayMessageSid);
 
         // Audit
         var events = await AuditEventTypesAsync();

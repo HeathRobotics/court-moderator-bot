@@ -59,6 +59,9 @@ public class AppDbContext : DbContext
             e.HasIndex(m => m.ProviderMessageSid)
                 .IsUnique()
                 .HasFilter("[ProviderMessageSid] IS NOT NULL");
+            e.HasIndex(m => m.RelayMessageSid)
+                .IsUnique()
+                .HasFilter("[RelayMessageSid] IS NOT NULL");
             e.HasOne(m => m.FromParty)
                 .WithMany()
                 .HasForeignKey(m => m.FromPartyId)
