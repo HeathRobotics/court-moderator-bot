@@ -23,6 +23,9 @@ public sealed class FakeSmsSender : ISmsSender
     /// <summary>When set, sends throw this exception instead of recording the send.</summary>
     public Exception? ThrowOnSend { get; set; }
 
+    /// <summary>When set, only RelayAsync throws this exception; notices still go out.</summary>
+    public Exception? ThrowOnRelay { get; set; }
+
     public Task<string?> SendAsync(string fromE164, string toE164, string body, CancellationToken ct)
     {
         if (ThrowOnSend is not null) throw ThrowOnSend;
@@ -32,6 +35,7 @@ public sealed class FakeSmsSender : ISmsSender
 
     public async Task<string?> RelayAsync(string fromE164, string toE164, string body, CancellationToken ct)
     {
+        if (ThrowOnRelay is not null) throw ThrowOnRelay;
         var sid = await SendAsync(fromE164, toE164, body, ct);
         _relayedTo.Add(toE164);
         LastRelaySid = sid;

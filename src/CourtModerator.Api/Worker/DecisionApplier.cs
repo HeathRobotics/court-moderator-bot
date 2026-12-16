@@ -111,12 +111,15 @@ public sealed class DecisionApplier
             _logger.LogError(ex, "Moderation failed for message {MessageId}; holding", messageId);
             message.DeliveryState = DeliveryState.Held;
             await _db.SaveChangesAsync(ct);
+            var receipt = SmsCopy.NotDeliveredTemporary(RecipientName(recipientParty));
             await _auditLog.AppendAsync(
                 @case.Id,
                 "message.held",
                 MessageSnapshot.Build(message, null,
-                    ("reason", "moderator_exception"), ("exceptionType", ex.GetType().Name)),
+                    ("reason", "moderator_exception"), ("exceptionType", ex.GetType().Name),
+                    ("senderReceipt", receipt)),
                 ct);
+            await DeliveryReceipts.TrySendAsync(_smsSender, twilioNumber, senderParty.PhoneE164, receipt, _logger, messageId, ct);
             return;
         }
 
@@ -140,7 +143,7 @@ public sealed class DecisionApplier
         switch (result.Tier)
         {
             case MessageTier.Clean:
-                await ApplyCleanAsync(message, decision, @case.Id, twilioNumber, recipientParty, ct);
+                await ApplyCleanAsync(message, decision, @case.Id, twilioNumber, senderParty, recipientParty, ct);
                 break;
 
             case MessageTier.Heated:
@@ -167,6 +170,7 @@ public sealed class DecisionApplier
         ModerationDecision decision,
         Guid caseId,
         string twilioNumber,
+        Party senderParty,
         Party? recipientParty,
         CancellationToken ct)
     {
@@ -186,11 +190,14 @@ public sealed class DecisionApplier
                 _logger.LogError(ex, "Delivery send failed for message {MessageId}; holding", message.Id);
                 message.DeliveryState = DeliveryState.Held;
                 await _db.SaveChangesAsync(ct);
+                var receipt = DeliveryReceipts.ForSendFailure(recipientParty.DisplayName, ex);
                 await _auditLog.AppendAsync(
                     caseId,
                     "message.send_failed",
-                    MessageSnapshot.Build(message, decision, ("exceptionType", ex.GetType().Name)),
+                    MessageSnapshot.Build(message, decision, ("exceptionType", ex.GetType().Name),
+                        ("errorCode", DeliveryReceipts.ErrorCode(ex)), ("senderReceipt", receipt)),
                     ct);
+                await DeliveryReceipts.TrySendAsync(_smsSender, twilioNumber, senderParty.PhoneE164, receipt, _logger, message.Id, ct);
                 return;
             }
         }
@@ -257,6 +264,8 @@ public sealed class DecisionApplier
 
         await NotifySenderAsync(message.Id, twilioNumber, senderParty, SmsCopy.CrisisResources, ct);
     }
+
+    private static string RecipientName(Party? recipient) => recipient?.DisplayName ?? "the other parent";
 
     // Floor record already written; log a notification failure and let it propagate.
     private async Task NotifySenderAsync(

@@ -357,6 +357,32 @@ public sealed class RephraseHandlerTests : IDisposable
     }
 
     [Fact]
+    public async Task SendAsWrittenRelayFailureTellsSender()
+    {
+        _sms.ThrowOnRelay = new Twilio.Exceptions.ApiException(30006, 400, "Landline", "", null, null);
+        var (sender, pending) = await LoadAsync();
+        await Handler().HandleAsync(sender, pending, "3", CancellationToken.None);
+
+        Assert.Equal(DeliveryState.Held, (await ReloadAsync()).DeliveryState);
+        var receipt = Assert.Single(_sms.Sent);
+        Assert.Equal(SenderPhone, receipt.To);
+        Assert.Equal(SmsCopy.NotDelivered("B", 30006), receipt.Body);
+    }
+
+    [Fact]
+    public async Task AiVersionRelayFailureTellsSender()
+    {
+        _sms.ThrowOnRelay = new InvalidOperationException("boom");
+        var (sender, pending) = await LoadAsync();
+        await Handler().HandleAsync(sender, pending, "2", CancellationToken.None);
+
+        Assert.Equal(DeliveryState.Held, (await ReloadAsync()).DeliveryState);
+        var receipt = Assert.Single(_sms.Sent);
+        Assert.Equal(SenderPhone, receipt.To);
+        Assert.Equal(SmsCopy.NotDeliveredTemporary("B"), receipt.Body);
+    }
+
+    [Fact]
     public async Task SendAsWrittenSendFailureHolds()
     {
         _sms.ThrowOnSend = new InvalidOperationException("boom");

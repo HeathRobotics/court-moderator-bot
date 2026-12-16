@@ -2,6 +2,8 @@ using System.Globalization;
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Domain;
 using CourtModerator.Api.Floor;
+using CourtModerator.Api.Sms;
+using CourtModerator.Api.Worker;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -30,6 +32,7 @@ public static class SmsStatusWebhook
         HttpRequest request,
         AppDbContext db,
         IAuditLog auditLog,
+        ISmsSender smsSender,
         IConfiguration config,
         ILogger<Program> logger,
         CancellationToken ct)
@@ -73,8 +76,22 @@ public static class SmsStatusWebhook
 
         await db.SaveChangesAsync(ct);
 
+        // Tell the sender whether it arrived; record the receipt in the floor before sending it.
+        var sender = await db.Parties.SingleAsync(p => p.Id == message.FromPartyId, ct);
+        var recipientName = message.ToPartyId is { } toId
+            ? (await db.Parties.SingleAsync(p => p.Id == toId, ct)).DisplayName
+            : "the other parent";
+        var receipt = status == "delivered"
+            ? SmsCopy.Delivered(recipientName)
+            : SmsCopy.NotDelivered(recipientName, errorCode);
+
         var decision = await db.ModerationDecisions.FirstOrDefaultAsync(d => d.MessageId == message.Id, ct);
-        await auditLog.AppendAsync(message.CaseId, "message.carrier_status", MessageSnapshot.Build(message, decision), ct);
+        await auditLog.AppendAsync(message.CaseId, "message.carrier_status",
+            MessageSnapshot.Build(message, decision, ("senderReceipt", receipt)), ct);
+
+        var caseNumber = await db.CaseNumbers.SingleAsync(n => n.CaseId == message.CaseId, ct);
+        await DeliveryReceipts.TrySendAsync(smsSender, caseNumber.TwilioNumberE164, sender.PhoneE164, receipt,
+            logger, message.Id, ct);
 
         return Results.Ok();
     }
