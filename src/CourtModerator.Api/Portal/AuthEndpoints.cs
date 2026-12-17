@@ -18,8 +18,6 @@ public static class AuthEndpoints
 {
     public const string AppHeader = "X-Court-Moderator";
 
-    private const int MaxCodeFailuresPerIp = 20;
-
     private sealed record CodeRequest(string? Phone, string? Mode, string? Code, string? Name, bool? Consent);
     private sealed record VerifyRequest(string? Phone, string? Otp);
     private sealed record SignupData(string Name, string Code);
@@ -33,6 +31,7 @@ public static class AuthEndpoints
         api.MapPost("/auth/verify", Verify);
         api.MapPost("/auth/logout", (Delegate)Logout);
         api.MapGet("/me", Me).RequireAuthorization();
+        api.MapCaseEndpoints();
         return api;
     }
 
@@ -61,28 +60,13 @@ public static class AuthEndpoints
                 return Results.BadRequest(new { error = "Please agree to receive text messages to continue." });
             var code = (body.Code ?? string.Empty).Trim();
 
-            // Code guessing is throttled like the SMS JOIN path, but with its own counters: web rows carry
-            // a client IP (never null here), SMS rows do not, so neither channel can lock the other out.
-            // The failed attempt is written first and counted with the others, so concurrent guesses
-            // cannot all pass the check; on a valid code the same row is flipped to succeeded.
-            var now = clock.GetUtcNow();
-            var ipKey = ip ?? "unknown";
-            var attempt = new JoinAttempt { PhoneE164 = phone, At = now, Succeeded = false, ClientIp = ipKey };
-            db.JoinAttempts.Add(attempt);
-            await db.SaveChangesAsync(ct);
-            var failures = (await db.JoinAttempts.AsNoTracking()
-                    .Where(a => !a.Succeeded && a.ClientIp != null && (a.PhoneE164 == phone || a.ClientIp == ipKey))
-                    .Select(a => new { a.PhoneE164, a.ClientIp, a.At }).ToListAsync(ct))
-                .Where(a => now - a.At < InboundFlow.JoinThrottleWindow).ToList();
-            if (failures.Count(a => a.PhoneE164 == phone) > InboundFlow.JoinMaxFailures
-                || failures.Count(a => a.ClientIp == ipKey) > MaxCodeFailuresPerIp)
-                return Results.Json(new { error = "Too many tries. Please wait and try again." },
-                    statusCode: StatusCodes.Status429TooManyRequests);
+            // Code guessing is throttled like the SMS JOIN path, with its own web counters.
+            var attempt = await CodeCheckThrottle.BeginAsync(db, phone, ip, clock, ct);
+            if (attempt.Throttled) return CodeCheckAttempt.TooManyTries();
 
             if (!await IsUsableCodeAsync(code, db, membership, clock, ct))
                 return Results.BadRequest(new { error = "That code isn't valid." });
-            attempt.Succeeded = true;
-            await db.SaveChangesAsync(ct);
+            await attempt.SucceededAsync(ct);
             code = NormalizeCode(code);
 
             var outcome = await otp.RequestAsync(phone, "signup",
