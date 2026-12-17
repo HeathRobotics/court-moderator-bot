@@ -80,9 +80,11 @@ if (app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
     scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.Migrate();
 }
 
+// First, so every later component sees the client's address (see the options above).
+app.UseForwardedHeaders();
+
 // Public pages (wwwroot): home, sign-up, privacy policy and terms, served at extensionless paths
 // because A2P 10DLC campaign reviewers are given these exact URLs.
-app.UseForwardedHeaders();
 app.UsePublicPages();
 app.UseStaticFiles();
 app.UseAuthentication();

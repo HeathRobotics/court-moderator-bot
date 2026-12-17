@@ -136,7 +136,7 @@ public sealed class InboundFlow(
         var now = clock.GetUtcNow();
 
         // Throttle code guessing: a phone with too many recent failures is ignored entirely.
-        var recent = await db.JoinAttempts.Where(a => a.PhoneE164 == text.From && !a.Succeeded).ToListAsync(ct);
+        var recent = await db.JoinAttempts.Where(a => a.PhoneE164 == text.From && !a.Succeeded && a.ClientIp == null).ToListAsync(ct);
         if (recent.Count(a => now - a.At < JoinThrottleWindow) >= JoinMaxFailures)
         {
             if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct)) return;

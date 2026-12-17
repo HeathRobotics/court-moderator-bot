@@ -107,6 +107,65 @@ public class AuthEndpointsTests
     }
 
     [Fact]
+    public async Task WebCodeFailuresDoNotLockTheSmsJoinPath()
+    {
+        using var f = await NewFactoryAsync();
+        var inviter = await AddUserAsync(f, "+15550005555", "Inviter");
+        await AddInvitationAsync(f, "INV-ABC234");
+        using var scope = f.Services.CreateScope();
+        var sp = scope.ServiceProvider;
+        var created = await sp.GetRequiredService<CaseMembership>().CreateAsync(inviter, "Alice", "INV-ABC234", CancellationToken.None);
+        var client = f.NewAppClient();
+        for (var i = 0; i < 5; i++)
+            await client.PostAsJsonAsync("/api/auth/code",
+                new { phone = Phone, mode = "signup", code = "INV-ZZZZZ" + i, name = "Alice", consent = true });
+
+        var flow = new CourtModerator.Api.Inbound.InboundFlow(
+            sp.GetRequiredService<CourtModerator.Api.Data.AppDbContext>(),
+            sp.GetRequiredService<CourtModerator.Api.Floor.IAuditLog>(),
+            sp.GetRequiredService<CourtModerator.Api.Inbound.IRelayQueue>(),
+            sp.GetRequiredService<CourtModerator.Api.Sms.ISmsSender>(),
+            sp.GetRequiredService<CaseMembership>(), TimeProvider.System,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        await flow.ProcessAsync(new CourtModerator.Api.Inbound.InboundText(
+            Phone, PortalFactory.PlatformNumber, "JOIN " + created.JoinCode, "SMjoin1"), CancellationToken.None);
+
+        await f.WithDbAsync(async db =>
+            Assert.Equal(CaseStatus.Active, (await db.Cases.FindAsync(created.Case.Id))!.Status));
+    }
+
+    [Fact]
+    public async Task SmsJoinFailuresDoNotThrottleWebSignup()
+    {
+        using var f = await NewFactoryAsync();
+        await AddInvitationAsync(f, "INV-ABC234");
+        await f.WithDbAsync(async db =>
+        {
+            for (var i = 0; i < 6; i++)
+                db.JoinAttempts.Add(new JoinAttempt { PhoneE164 = Phone, At = DateTimeOffset.UtcNow });
+            await db.SaveChangesAsync();
+        });
+        var r = await f.NewAppClient().PostAsJsonAsync("/api/auth/code",
+            new { phone = Phone, mode = "signup", code = "INV-ABC234", name = "Alice", consent = true });
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+    }
+
+    [Fact]
+    public async Task TwoValueForwardedForUsesTheRightMostAddress()
+    {
+        using var f = await NewFactoryAsync();
+        await AddInvitationAsync(f, "INV-ABC234");
+        var req = new HttpRequestMessage(HttpMethod.Post, "/api/auth/code")
+        {
+            Headers = { { "X-Forwarded-For", "198.51.100.1, 203.0.113.9" } },
+            Content = JsonContent.Create(new { phone = Phone, mode = "signup", code = "INV-ABC234", name = "A", consent = true }),
+        };
+        (await f.NewAppClient().SendAsync(req)).EnsureSuccessStatusCode();
+        await f.WithDbAsync(async db =>
+            Assert.Equal("203.0.113.9", (await db.OtpChallenges.SingleAsync()).ClientIp));
+    }
+
+    [Fact]
     public async Task SignupCodeGuessingIsThrottledPerClientIpAcrossPhones()
     {
         using var f = await NewFactoryAsync();
