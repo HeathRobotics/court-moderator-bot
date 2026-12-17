@@ -9,6 +9,7 @@ using CourtModerator.Api.Worker;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Twilio.Clients;
 
@@ -31,6 +32,9 @@ builder.Services.AddDbContext<AppDbContext>((sp, options) =>
     }
     options.UseSqlServer(connectionString);
 });
+
+// Injectable clock (tests may replace it), e.g. for recipient-question expiry.
+builder.Services.TryAddSingleton(TimeProvider.System);
 
 builder.Services.AddSingleton<AuditAppendLock>();
 builder.Services.AddScoped<IAuditLog, HashChainAuditLog>();

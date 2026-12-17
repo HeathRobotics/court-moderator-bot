@@ -14,6 +14,7 @@ public static class RecipientChoice
     private static readonly Regex CaseIdPrefix = new(@"^#(?<id>\d{4})(?=\s|$)", RegexOptions.Compiled);
     private static readonly Regex NamePrefix = new(@"^(?<name>[^:\n]{1,40}):", RegexOptions.Compiled);
     private static readonly Regex Whitespace = new(@"\s+", RegexOptions.Compiled);
+    private static readonly Regex CaseIdAnswer = new(@"^#(?<id>\d{4})$", RegexOptions.Compiled);
     private static readonly Regex NumberedAnswer = new(@"^(?<n>\d+)\)?(?:\s+(?<name>.+))?$", RegexOptions.Compiled);
 
     /// <summary>Stable order used for both the question and the answer: by name, then short ID.</summary>
@@ -46,20 +47,39 @@ public static class RecipientChoice
             : null;
     }
 
+    /// <summary>
+    /// Matches a reply to the "which person?" question against the options in the order the
+    /// question showed them. Accepts the number ("2", "2)"), the name, the number with the name
+    /// ("2) Alice"), the case ID ("#4821"), or the name with the case ID ("Alice (#4821)").
+    /// A bare name shared by several options is ambiguous and does not match.
+    /// </summary>
     public static CaseOption? MatchAnswer(string reply, IReadOnlyList<CaseOption> ordered)
     {
         var normalized = Whitespace.Replace(reply.Trim(), " ").ToLowerInvariant();
         if (normalized.Length == 0) return null;
+
+        var caseId = CaseIdAnswer.Match(normalized);
+        if (caseId.Success)
+            return ordered.FirstOrDefault(o => o.ShortId == caseId.Groups["id"].Value);
 
         var numbered = NumberedAnswer.Match(normalized);
         if (numbered.Success && int.TryParse(numbered.Groups["n"].Value, out var n) && n >= 1 && n <= ordered.Count)
         {
             var option = ordered[n - 1];
             var name = numbered.Groups["name"];
-            return !name.Success || name.Value == option.OtherName.ToLowerInvariant() ? option : null;
+            return !name.Success || NameMatches(name.Value, option) ? option : null;
         }
+
+        var withId = ordered.FirstOrDefault(o => normalized == NameWithId(o));
+        if (withId is not null) return withId;
 
         var byName = ordered.Where(o => o.OtherName.ToLowerInvariant() == normalized).ToList();
         return byName.Count == 1 ? byName[0] : null;
     }
+
+    private static bool NameMatches(string normalized, CaseOption option) =>
+        normalized == option.OtherName.ToLowerInvariant() || normalized == NameWithId(option);
+
+    private static string NameWithId(CaseOption option) =>
+        Whitespace.Replace($"{option.OtherName.Trim()} (#{option.ShortId})", " ").ToLowerInvariant();
 }

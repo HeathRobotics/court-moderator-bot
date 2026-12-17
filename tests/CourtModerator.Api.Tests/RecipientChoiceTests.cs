@@ -99,4 +99,30 @@ public sealed class RecipientChoiceTests
         Assert.Equal(a2, RecipientChoice.MatchAnswer("2", ordered));
         Assert.Equal(a2, RecipientChoice.MatchAnswer("2) Alice", ordered));
     }
+
+    [Theory]
+    [InlineData("#4821")]
+    [InlineData(" #4821 ")]
+    [InlineData("Alice (#4821)")]
+    [InlineData("alice (#4821)")]
+    [InlineData("1) Alice (#4821)")]
+    public void AnswersAcceptCaseIdAndNameWithCaseId(string reply) =>
+        Assert.Equal(Alice, RecipientChoice.MatchAnswer(reply, Two));
+
+    [Theory]
+    [InlineData("#9999")]
+    [InlineData("Stephanie (#4821)")]
+    [InlineData("#48211")]
+    public void MismatchedCaseIdAnswersAreNotAMatch(string reply) =>
+        Assert.Null(RecipientChoice.MatchAnswer(reply, Two));
+
+    [Fact]
+    public void DuplicateNamesCanBeAnsweredWithTheCaseId()
+    {
+        var a1 = new CaseOption(Guid.NewGuid(), "2000", "Alice");
+        var a2 = new CaseOption(Guid.NewGuid(), "4821", "Alice");
+        var ordered = RecipientChoice.Order([a2, a1]);
+        Assert.Equal(a2, RecipientChoice.MatchAnswer("Alice (#4821)", ordered));
+        Assert.Equal(a1, RecipientChoice.MatchAnswer("#2000", ordered));
+    }
 }
