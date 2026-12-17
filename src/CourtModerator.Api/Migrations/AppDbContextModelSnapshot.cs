@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261217215702_AddUsersAndSharedNumber";
+    public override string LastMigrationId => "20261217222353_AddJoinAttempts";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -141,6 +141,31 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Code");
 
                 b.ToTable("InvitationCodes");
+            });
+
+        modelBuilder.Entity("CourtModerator.Api.Domain.JoinAttempt", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
+
+                b.Property<DateTimeOffset>("At")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<string>("PhoneE164")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<bool>("Succeeded")
+                    .HasColumnType("bit");
+
+                b.HasKey("Id");
+
+                b.HasIndex("PhoneE164", "At");
+
+                b.ToTable("JoinAttempts");
             });
 
         modelBuilder.Entity("CourtModerator.Api.Domain.JoinCode", b =>

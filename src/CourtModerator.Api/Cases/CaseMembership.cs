@@ -26,7 +26,10 @@ public sealed class CaseMembership(
     public static readonly TimeSpan CodeLifetime = TimeSpan.FromDays(14);
     private const int ShortIdAttempts = 20;
 
-    private string PlatformNumber => config["Twilio:PlatformNumber"] ?? string.Empty;
+    private string PlatformNumber =>
+        config["Twilio:PlatformNumber"] is { Length: > 0 } n
+            ? n
+            : throw new InvalidOperationException("Twilio:PlatformNumber is not configured");
 
     public async Task<CreatedCase> CreateAsync(User inviter, string otherParentName, string invitationCode, CancellationToken ct)
     {
@@ -35,6 +38,7 @@ public sealed class CaseMembership(
         if (invitation is null || invitation.UsedAt is not null || invitation.ExpiresAt <= now)
             throw new InvalidOperationException("invalid invitation");
 
+        var platformNumber = PlatformNumber;
         var shortId = await NewShortIdAsync(ct);
         var @case = new Case
         {
@@ -68,7 +72,7 @@ public sealed class CaseMembership(
         {
             Id = Guid.NewGuid(),
             CaseId = @case.Id,
-            TwilioNumberE164 = PlatformNumber,
+            TwilioNumberE164 = platformNumber,
             MessagingServiceSid = config["Twilio:MessagingServiceSid"] ?? string.Empty,
         });
         invitation.UsedByUserId = inviter.Id;
@@ -127,11 +131,14 @@ public sealed class CaseMembership(
         return new JoinResult(JoinOutcome.Joined, @case);
     }
 
-    /// <summary>Revokes the case's live join codes and issues a new one. Only a party to the case may ask.</summary>
+    /// <summary>Revokes the case's live join codes and issues a new one. Only the inviter of a Pending case may ask.</summary>
     public async Task<string> RegenerateJoinCodeAsync(Case @case, User requester, CancellationToken ct)
     {
-        var isParty = await db.Parties.AnyAsync(p => p.CaseId == @case.Id && p.UserId == requester.Id, ct);
-        if (!isParty) throw new InvalidOperationException("not a party to this case");
+        var current = await db.Cases.AsNoTracking().Where(c => c.Id == @case.Id).Select(c => c.Status).FirstOrDefaultAsync(ct);
+        if (current != CaseStatus.Pending) throw new InvalidOperationException("case is not pending");
+        var isInviter = await db.Parties.AnyAsync(
+            p => p.CaseId == @case.Id && p.UserId == requester.Id && p.Role == PartyRole.Inviter, ct);
+        if (!isInviter) throw new InvalidOperationException("only the inviter can regenerate the join code");
 
         var now = clock.GetUtcNow();
         var live = await db.JoinCodes

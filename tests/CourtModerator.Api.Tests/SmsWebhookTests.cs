@@ -1393,4 +1393,38 @@ public sealed class SmsWebhookTests : IAsyncLifetime
         Assert.Equal(CaseStatus.Active, (await db.Cases.SingleAsync(c => c.ShortId == "4821")).Status);
         Assert.Empty(_factory.Queue.Jobs);
     }
+
+    [Fact]
+    public async Task SixthFailedJoinIsIgnored()
+    {
+        var code = await SeedPendingCaseAsync();
+        for (var i = 0; i < 5; i++)
+            await TextAsync(_factory.UnknownPhone, "JOIN 999999", $"SM_bad_{i}");
+        Assert.Equal(5, _factory.Sms.Sent.Count(s => s.Body == SmsCopy.JoinInvalid));
+
+        await TextAsync(_factory.UnknownPhone, $"JOIN {code}", "SM_bad_valid");
+
+        Assert.Equal(5, _factory.Sms.Sent.Count);
+        await using var db = CreateDbContext();
+        Assert.Equal(CaseStatus.Pending, (await db.Cases.SingleAsync(c => c.ShortId == "4821")).Status);
+        Assert.False(await db.Users.AnyAsync(u => u.PhoneE164 == _factory.UnknownPhone));
+        Assert.True(await db.ProcessedInboundSids.AnyAsync(p => p.Sid == "SM_bad_valid"));
+    }
+
+    [Fact]
+    public async Task FailedJoinsOlderThanADayDontCount()
+    {
+        var code = await SeedPendingCaseAsync();
+        await using (var db = CreateDbContext())
+        {
+            for (var i = 0; i < 5; i++)
+                db.JoinAttempts.Add(new JoinAttempt { PhoneE164 = _factory.UnknownPhone, At = DateTimeOffset.UtcNow.AddHours(-25), Succeeded = false });
+            await db.SaveChangesAsync();
+        }
+
+        await TextAsync(_factory.UnknownPhone, $"JOIN {code}", "SM_old_fails");
+
+        await using var db2 = CreateDbContext();
+        Assert.Equal(CaseStatus.Active, (await db2.Cases.SingleAsync(c => c.ShortId == "4821")).Status);
+    }
 }

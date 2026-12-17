@@ -164,4 +164,25 @@ public sealed class CaseMembershipTests : IDisposable
 
         Assert.Equal(JoinOutcome.InvalidCode, (await _membership.JoinAsync(_joiner, created.JoinCode, "web", default)).Outcome);
     }
+
+    [Fact]
+    public async Task RegenerateRejectsActiveCaseAndNonInviter()
+    {
+        var created = await _membership.CreateAsync(_inviter, "Dana", await InvitationAsync(), default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _membership.RegenerateJoinCodeAsync(created.Case, _joiner, default));
+
+        await _membership.JoinAsync(_joiner, created.JoinCode, "sms-join", default);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _membership.RegenerateJoinCodeAsync(created.Case, _inviter, default));
+    }
+
+    [Fact]
+    public async Task CreateWithoutPlatformNumberThrows()
+    {
+        var membership = new CaseMembership(_db, new HashChainAuditLog(_db, new AuditAppendLock()), _sms,
+            new ConfigurationBuilder().Build(), _clock);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            async () => await membership.CreateAsync(_inviter, "Dana", await InvitationAsync(), default));
+        Assert.Equal("Twilio:PlatformNumber is not configured", ex.Message);
+        Assert.Empty(await _db.Cases.ToListAsync());
+    }
 }

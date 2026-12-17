@@ -44,6 +44,9 @@ public sealed class InboundFlow(
     private static readonly Regex JoinPattern = new(@"^\s*JOIN\s+(\d{6})\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
+    public static readonly TimeSpan JoinThrottleWindow = TimeSpan.FromHours(24);
+    public const int JoinMaxFailures = 5;
+
     private readonly InboundRouter _router = new();
 
     public async Task ProcessAsync(InboundText text, CancellationToken ct)
@@ -124,10 +127,23 @@ public sealed class InboundFlow(
     private async Task HandleJoinAsync(User? user, InboundText text, string joinCode, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
+
+        // Throttle code guessing: a phone with too many recent failures is ignored entirely.
+        var recent = await db.JoinAttempts.Where(a => a.PhoneE164 == text.From && !a.Succeeded).ToListAsync(ct);
+        if (recent.Count(a => now - a.At < JoinThrottleWindow) >= JoinMaxFailures)
+        {
+            if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct)) return;
+            logger.LogWarning("JOIN throttled for {From} (SID={MessageSid})", text.From, text.MessageSid);
+            if (user is not null)
+                await RoutingLog.AppendAsync(db, clock, user.Id, "join.throttled", new { MessageSid = text.MessageSid }, ct);
+            return;
+        }
+
         var (outcome, _, invitee) = await membership.PreviewJoinAsync(user, joinCode, ct);
 
         if (outcome != JoinOutcome.Joined)
         {
+            db.JoinAttempts.Add(new JoinAttempt { PhoneE164 = text.From, At = now, Succeeded = false });
             if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct)) return;
             if (user is not null)
                 await RoutingLog.AppendAsync(db, clock, user.Id,
@@ -152,6 +168,7 @@ public sealed class InboundFlow(
             ConsentTextVersion = ConsentText.Version,
             At = now,
         });
+        db.JoinAttempts.Add(new JoinAttempt { PhoneE164 = text.From, At = now, Succeeded = true });
         if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct)) return;
 
         var result = await membership.JoinAsync(user, joinCode, "sms-join", ct);

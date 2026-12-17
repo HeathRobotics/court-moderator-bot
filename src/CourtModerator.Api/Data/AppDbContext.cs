@@ -23,6 +23,7 @@ public class AppDbContext : DbContext
     public DbSet<RoutingLogEntry> RoutingLog => Set<RoutingLogEntry>();
     public DbSet<OtpChallenge> OtpChallenges => Set<OtpChallenge>();
     public DbSet<UnknownSenderReply> UnknownSenderReplies => Set<UnknownSenderReply>();
+    public DbSet<JoinAttempt> JoinAttempts => Set<JoinAttempt>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -142,5 +143,11 @@ public class AppDbContext : DbContext
         });
 
         modelBuilder.Entity<UnknownSenderReply>(e => e.HasKey(r => r.PhoneE164));
+
+        modelBuilder.Entity<JoinAttempt>(e =>
+        {
+            e.HasKey(a => a.Id);
+            e.HasIndex(a => new { a.PhoneE164, a.At });
+        });
     }
 }
