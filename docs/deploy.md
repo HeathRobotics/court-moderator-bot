@@ -10,6 +10,7 @@ Portal and public pages: `https://portal.heathrobotics.io` (`/privacy`, `/terms`
 | API + moderation worker | Container App `ca-courtmod-api` (Consumption) | Scales to **zero** after 30 idle minutes; an inbound text wakes it. **Max 1 replica** (the audit-floor lock is process-wide). |
 | Database | Azure SQL **Basic** `courtmoderator` (Central US — East US refuses new SQL servers) | Always on. Twilio does not retry a timed-out webhook, so the database must never be paused when a text arrives. Passwordless (Entra only). |
 | Secrets | Key Vault `kv-courtmod-*` | Written by the operator only; the app reads them through its managed identity. |
+| Shared number | Container env `Twilio__PlatformNumber` (`+12075315825`, set in `infra/main.bicep`) | Not a secret. Every case texts from this one number; new cases get a `CaseNumber` row with it. |
 | Images | Shared registry `acrheathrobotics` | |
 | Logs | Log Analytics, 1 GB/day cap, 30-day retention | |
 | DNS | `heathrobotics.io` zone in `rg-heathrobotics-shared` | CNAME + TXT `asuid.` for `moderator` and `portal`; free managed TLS certificates. Bind the portal with `HOST=portal.heathrobotics.io CERT_VAR=PORTAL_CERTIFICATE_ID ./infra/bind-domain.sh`. |

@@ -1,4 +1,7 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using CourtModerator.Api.Auth;
+using CourtModerator.Api.Cases;
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Domain;
 using CourtModerator.Api.Floor;
@@ -28,6 +31,7 @@ public sealed class InboundFlow(
     IAuditLog auditLog,
     IRelayQueue relayQueue,
     ISmsSender smsSender,
+    CaseMembership membership,
     TimeProvider clock,
     ILogger logger)
 {
@@ -36,6 +40,9 @@ public sealed class InboundFlow(
 
     /// <summary>An unmatched single-word answer this short is treated as a typo and the question is asked once more.</summary>
     private const int ReaskMaxLength = 20;
+
+    private static readonly Regex JoinPattern = new(@"^\s*JOIN\s+(\d{6})\s*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     private readonly InboundRouter _router = new();
 
@@ -56,6 +63,13 @@ public sealed class InboundFlow(
         if (CommandParser.Keywords.Contains(text.Body.Trim()))
         {
             await HandleCommandAsync(user, text, ct);
+            return;
+        }
+
+        // 3a. JOIN <code> from a known user.
+        if (JoinCodeOf(text.Body) is { } joinCode)
+        {
+            await HandleJoinAsync(user, text, joinCode, ct);
             return;
         }
 
@@ -87,8 +101,66 @@ public sealed class InboundFlow(
 
     private async Task HandleUnknownPhoneAsync(InboundText text, CancellationToken ct)
     {
-        // Task 6 inserts `JOIN <code>` handling here, before the unknown-sender reply.
+        if (JoinCodeOf(text.Body) is { } joinCode)
+        {
+            await HandleJoinAsync(null, text, joinCode, ct);
+            return;
+        }
+
         await ReplyToUnknownSenderAsync(text, ct);
+    }
+
+    private static string? JoinCodeOf(string body)
+    {
+        var match = JoinPattern.Match(body ?? string.Empty);
+        return match.Success ? match.Groups[1].Value : null;
+    }
+
+    /// <summary>
+    /// <c>JOIN &lt;code&gt;</c>. A phone with no account gets one (name taken from the case's invitee
+    /// party) and a consent record only if the code is usable. The Sid is claimed before the join,
+    /// so a Twilio retry never joins or notifies twice.
+    /// </summary>
+    private async Task HandleJoinAsync(User? user, InboundText text, string joinCode, CancellationToken ct)
+    {
+        var now = clock.GetUtcNow();
+        var (outcome, _, invitee) = await membership.PreviewJoinAsync(user, joinCode, ct);
+
+        if (outcome != JoinOutcome.Joined)
+        {
+            if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct)) return;
+            if (user is not null)
+                await RoutingLog.AppendAsync(db, clock, user.Id,
+                    outcome == JoinOutcome.AlreadyInCase ? "join.already-member" : "join.invalid",
+                    new { MessageSid = text.MessageSid }, ct);
+            else
+                logger.LogWarning("Invalid JOIN code from unknown sender {From} (SID={MessageSid})", text.From, text.MessageSid);
+            await NotifyAsync(text, SmsCopy.JoinInvalid, ct);
+            return;
+        }
+
+        if (user is null)
+        {
+            user = new User { Id = Guid.NewGuid(), PhoneE164 = text.From, DisplayName = invitee!.DisplayName, CreatedAt = now };
+            db.Users.Add(user);
+        }
+        db.ConsentRecords.Add(new ConsentRecord
+        {
+            Id = Guid.NewGuid(),
+            UserId = user.Id,
+            Method = "sms-join",
+            ConsentTextVersion = ConsentText.Version,
+            At = now,
+        });
+        if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct)) return;
+
+        var result = await membership.JoinAsync(user, joinCode, "sms-join", ct);
+        if (result.Outcome != JoinOutcome.Joined)
+        {
+            // Lost a race for the code between the check and the join.
+            await RoutingLog.AppendAsync(db, clock, user.Id, "join.invalid", new { MessageSid = text.MessageSid }, ct);
+            await NotifyAsync(text, SmsCopy.JoinInvalid, ct);
+        }
     }
 
     /// <summary>Replies at most once per <see cref="UnknownSenderReplyInterval"/> per phone; nothing goes on a case floor.</summary>

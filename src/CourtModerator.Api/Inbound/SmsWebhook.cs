@@ -1,3 +1,4 @@
+using CourtModerator.Api.Cases;
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Floor;
 using CourtModerator.Api.Sms;
@@ -27,6 +28,7 @@ public static class SmsWebhook
         IAuditLog auditLog,
         IRelayQueue relayQueue,
         ISmsSender smsSender,
+        CaseMembership membership,
         IConfiguration config,
         TimeProvider clock,
         ILogger<Program> logger,
@@ -56,7 +58,7 @@ public static class SmsWebhook
         }
 
         // ── 4. Route by sender (shared platform number) ──────────────────
-        var flow = new InboundFlow(db, auditLog, relayQueue, smsSender, clock, logger);
+        var flow = new InboundFlow(db, auditLog, relayQueue, smsSender, membership, clock, logger);
         await flow.ProcessAsync(new InboundText(from, to, body, messageSid), ct);
 
         return TwimlOk();

@@ -1313,4 +1313,84 @@ public sealed class SmsWebhookTests : IAsyncLifetime
         await using var db2 = CreateDbContext();
         Assert.Equal(1, await db2.Messages.CountAsync()); // only the seeded offer; the held text was not routed
     }
+
+    // ── JOIN by text ─────────────────────────────────────────────────────
+
+    private async Task<string> SeedPendingCaseAsync(string shortId = "4821")
+    {
+        await using var db = CreateDbContext();
+        var caseId = Guid.NewGuid();
+        db.Cases.Add(new Case { Id = caseId, CreatedAt = DateTimeOffset.UtcNow, ShortId = shortId, Status = CaseStatus.Pending });
+        db.Parties.Add(new Party { Id = Guid.NewGuid(), CaseId = caseId, DisplayName = "Party A", PhoneE164 = _factory.PartyAPhone, Role = PartyRole.Inviter, UserId = _factory.UserAId });
+        db.Parties.Add(new Party { Id = Guid.NewGuid(), CaseId = caseId, DisplayName = "Dana", PhoneE164 = "", Role = PartyRole.Invitee });
+        db.CaseNumbers.Add(new CaseNumber { Id = Guid.NewGuid(), CaseId = caseId, TwilioNumberE164 = _factory.TwilioNumber });
+        db.JoinCodes.Add(new JoinCode { Code = "123456", CaseId = caseId, CreatedAt = DateTimeOffset.UtcNow, ExpiresAt = DateTimeOffset.UtcNow.AddDays(14) });
+        await db.SaveChangesAsync();
+        return "123456";
+    }
+
+    [Fact]
+    public async Task JoinTextFromUnknownPhoneJoins()
+    {
+        var code = await SeedPendingCaseAsync();
+
+        await TextAsync(_factory.UnknownPhone, $"join {code}", "SM_join_1");
+        await TextAsync(_factory.UnknownPhone, $"join {code}", "SM_join_1"); // Twilio retry
+
+        await using var db = CreateDbContext();
+        var user = await db.Users.SingleAsync(u => u.PhoneE164 == _factory.UnknownPhone);
+        Assert.Equal("Dana", user.DisplayName);
+        var consent = await db.ConsentRecords.SingleAsync(c => c.UserId == user.Id);
+        Assert.Equal("sms-join", consent.Method);
+        Assert.Equal(CourtModerator.Api.Auth.ConsentText.Version, consent.ConsentTextVersion);
+        var @case = await db.Cases.SingleAsync(c => c.ShortId == "4821");
+        Assert.Equal(CaseStatus.Active, @case.Status);
+        Assert.Contains(await db.Parties.Where(p => p.CaseId == @case.Id).ToListAsync(),
+            p => p.UserId == user.Id && p.PhoneE164 == _factory.UnknownPhone);
+        Assert.Equal(2, _factory.Sms.Sent.Count);
+        Assert.Contains(_factory.Sms.Sent, s => s.To == _factory.UnknownPhone && s.Body == SmsCopy.OptInConfirmation);
+        Assert.Contains(_factory.Sms.Sent, s => s.To == _factory.PartyAPhone && s.Body == SmsCopy.JoinedNotice("Dana", "4821"));
+    }
+
+    [Fact]
+    public async Task InvalidJoinTextCreatesNoUser()
+    {
+        await TextAsync(_factory.UnknownPhone, "JOIN 999999", "SM_join_bad");
+
+        await using var db = CreateDbContext();
+        Assert.False(await db.Users.AnyAsync(u => u.PhoneE164 == _factory.UnknownPhone));
+        Assert.Empty(await db.ConsentRecords.ToListAsync());
+        var sent = Assert.Single(_factory.Sms.Sent);
+        Assert.Equal(SmsCopy.JoinInvalid, sent.Body);
+        Assert.Equal(_factory.UnknownPhone, sent.To);
+    }
+
+    [Fact]
+    public async Task InviterTextingOwnJoinCodeGetsInvalidReply()
+    {
+        var code = await SeedPendingCaseAsync();
+
+        await FromAAsync($"JOIN {code}", "SM_join_self");
+
+        var sent = Assert.Single(_factory.Sms.Sent);
+        Assert.Equal(SmsCopy.JoinInvalid, sent.Body);
+        await using var db = CreateDbContext();
+        Assert.Equal(CaseStatus.Pending, (await db.Cases.SingleAsync(c => c.ShortId == "4821")).Status);
+        Assert.Contains(await db.RoutingLog.ToListAsync(), e => e.EventType == "join.already-member");
+        Assert.Empty(await db.ConsentRecords.ToListAsync());
+    }
+
+    [Fact]
+    public async Task KnownUserJoiningByTextKeepsNameAndRecordsConsent()
+    {
+        var code = await SeedPendingCaseAsync();
+
+        await TextAsync(_factory.PartyBPhone, $"JOIN {code}", "SM_join_known");
+
+        await using var db = CreateDbContext();
+        Assert.Equal("Party B", (await db.Users.SingleAsync(u => u.Id == _factory.UserBId)).DisplayName);
+        Assert.Equal("sms-join", (await db.ConsentRecords.SingleAsync(c => c.UserId == _factory.UserBId)).Method);
+        Assert.Equal(CaseStatus.Active, (await db.Cases.SingleAsync(c => c.ShortId == "4821")).Status);
+        Assert.Empty(_factory.Queue.Jobs);
+    }
 }
