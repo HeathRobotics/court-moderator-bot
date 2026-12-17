@@ -36,6 +36,10 @@ KV=$(az keyvault list -g rg-court-moderator --query "[0].name" -o tsv)
 read -rs -p "Twilio Account SID: " v && az keyvault secret set --vault-name "$KV" -n twilio-account-sid --value "$v" -o none; echo
 read -rs -p "Twilio Auth Token: "  v && az keyvault secret set --vault-name "$KV" -n twilio-auth-token  --value "$v" -o none; echo
 read -rs -p "Anthropic API key: "  v && az keyvault secret set --vault-name "$KV" -n anthropic-api-key  --value "$v" -o none; echo
+# Sign-in code HMAC key: generated here, never displayed.
+v=$(openssl rand -base64 32) && az keyvault secret set --vault-name "$KV" -n auth-otp-key --value "$v" -o none
+# Operator phone numbers, comma-separated E.164 (e.g. +1XXXXXXXXXX,+1YYYYYYYYYY).
+read -rs -p "Operator phones (E.164, comma-separated): " v && az keyvault secret set --vault-name "$KV" -n admin-phones --value "$v" -o none; echo
 unset v
 ```
 

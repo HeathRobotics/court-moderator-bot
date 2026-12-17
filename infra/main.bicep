@@ -65,6 +65,8 @@ var secretNames = {
   twilioAccountSid: 'twilio-account-sid'
   twilioAuthToken: 'twilio-auth-token'
   anthropicApiKey: 'anthropic-api-key'
+  authOtpKey: 'auth-otp-key'
+  adminPhones: 'admin-phones'
 }
 
 // ---------------------------------------------------------------- identity & secrets
@@ -193,6 +195,8 @@ resource api 'Microsoft.App/containerApps@2025-07-01' = if (deployApp) {
         { name: secretNames.twilioAccountSid, keyVaultUrl: '${keyVault.properties.vaultUri}secrets/${secretNames.twilioAccountSid}', identity: identity.id }
         { name: secretNames.twilioAuthToken, keyVaultUrl: '${keyVault.properties.vaultUri}secrets/${secretNames.twilioAuthToken}', identity: identity.id }
         { name: secretNames.anthropicApiKey, keyVaultUrl: '${keyVault.properties.vaultUri}secrets/${secretNames.anthropicApiKey}', identity: identity.id }
+        { name: secretNames.authOtpKey, keyVaultUrl: '${keyVault.properties.vaultUri}secrets/${secretNames.authOtpKey}', identity: identity.id }
+        { name: secretNames.adminPhones, keyVaultUrl: '${keyVault.properties.vaultUri}secrets/${secretNames.adminPhones}', identity: identity.id }
       ]
     }
     template: {
@@ -216,6 +220,8 @@ resource api 'Microsoft.App/containerApps@2025-07-01' = if (deployApp) {
             // The one shared number every case texts from; not a secret.
             { name: 'Twilio__PlatformNumber', value: '+12075315825' }
             { name: 'Anthropic__ApiKey', secretRef: secretNames.anthropicApiKey }
+            { name: 'Auth__OtpKey', secretRef: secretNames.authOtpKey }
+            { name: 'Admin__Phones', secretRef: secretNames.adminPhones }
           ]
           probes: [
             {
