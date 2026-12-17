@@ -22,9 +22,26 @@ public static class PendingRephrase
             .Select(m => new { m.Id, m.CreatedAt })
             .ToListAsync(ct);
         var latest = candidates.OrderByDescending(m => m.CreatedAt).FirstOrDefault();
-        if (latest is null) return null;
+        return latest is null ? null : await EligibleAsync(db, latest.Id, ct);
+    }
 
-        var message = await db.Messages.SingleAsync(m => m.Id == latest.Id, ct);
+    /// <summary>
+    /// Like <see cref="FindAsync"/> but across every party the user holds: the user's most recent
+    /// message in any case, if it is awaiting a rephrase action.
+    /// </summary>
+    public static async Task<Message?> FindForUserAsync(AppDbContext db, Guid userId, CancellationToken ct)
+    {
+        var candidates = await db.Messages
+            .Where(m => m.FromParty!.UserId == userId)
+            .Select(m => new { m.Id, m.CreatedAt })
+            .ToListAsync(ct);
+        var latest = candidates.OrderByDescending(m => m.CreatedAt).FirstOrDefault();
+        return latest is null ? null : await EligibleAsync(db, latest.Id, ct);
+    }
+
+    private static async Task<Message?> EligibleAsync(AppDbContext db, Guid messageId, CancellationToken ct)
+    {
+        var message = await db.Messages.SingleAsync(m => m.Id == messageId, ct);
         if (message.DeliveryState is not (DeliveryState.PendingRephrase or DeliveryState.Blocked) ||
             message.Tier == MessageTier.Crisis ||
             message.RephraseResolvedAt is not null)
