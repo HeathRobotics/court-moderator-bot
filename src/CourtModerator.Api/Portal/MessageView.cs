@@ -14,9 +14,11 @@ public static class MessageView
     {
         if (m.FromPartyId == viewerPartyId)
         {
-            var delivered = m.FinalText is { } f && f != m.OriginalText ? f : null;
+            // Only a relayed message has a delivered version; a held rewrite was never sent.
+            var relayed = m.DeliveryState is DeliveryState.Delivered or DeliveryState.Undelivered;
+            var delivered = relayed && m.FinalText is { } f && f != m.OriginalText ? f : null;
             return new MessageDto(m.Id, "sent", m.CreatedAt, m.OriginalText, delivered,
-                m.Authorship == Authorship.Ai, SentStatus(m));
+                relayed && m.Authorship == Authorship.Ai, SentStatus(m));
         }
 
         // The other parent's text: only what actually reached (or was handed toward) this parent's phone.

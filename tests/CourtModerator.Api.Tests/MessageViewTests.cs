@@ -37,6 +37,14 @@ public class MessageViewTests
     }
 
     [Fact]
+    public void HeldRewriteIsNotShownAsDelivered()
+    {
+        var dto = MessageView.For(Msg(Me, DeliveryState.Held, "raw", "rewrite", Authorship.Ai), Me)!;
+        Assert.Null(dto.DeliveredText);
+        Assert.False(dto.AiVersion);
+    }
+
+    [Fact]
     public void SentUndeliveredExplainsProblem()
     {
         var dto = MessageView.For(Msg(Me, DeliveryState.Undelivered, final: "x", code: 30003), Me)!;

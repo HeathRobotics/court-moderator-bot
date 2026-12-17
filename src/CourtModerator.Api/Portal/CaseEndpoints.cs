@@ -16,7 +16,7 @@ public static class CaseEndpoints
     private const int PageSize = 50;
 
     private sealed record CreateRequest(string? InvitationCode, string? OtherParentName);
-    private sealed record JoinRequest(string? JoinCode);
+    private sealed record JoinRequest(string? JoinCode, bool? Consent);
 
     public static void MapCaseEndpoints(this RouteGroupBuilder api)
     {
@@ -90,6 +90,8 @@ public static class CaseEndpoints
         JoinRequest body, HttpContext http, ClaimsPrincipal principal, AppDbContext db, CaseMembership membership,
         TimeProvider clock, CancellationToken ct)
     {
+        if (body.Consent != true)
+            return Results.BadRequest(new { error = "Please agree to receive text messages to continue." });
         var invalid = Results.BadRequest(new { error = "That join code isn't valid." });
         var code = (body.JoinCode ?? string.Empty).Trim();
         if (code.Length == 0) return invalid;

@@ -161,7 +161,7 @@ public class CaseEndpointsTests
         var current = await JsonOf(await inviter.GetAsync($"/api/cases/{created.Case.Id}"));
         Assert.Equal(regenerated.GetProperty("joinCode").GetString(), current.GetProperty("joinCode").GetString());
 
-        var join = await invitee.PostAsJsonAsync("/api/cases/join", new { joinCode = regenerated.GetProperty("joinCode").GetString() });
+        var join = await invitee.PostAsJsonAsync("/api/cases/join", new { joinCode = regenerated.GetProperty("joinCode").GetString(), consent = true });
         Assert.Equal(HttpStatusCode.OK, join.StatusCode);
         Assert.Equal(created.Case.Id, (await JsonOf(join)).GetProperty("id").GetGuid());
 
@@ -184,9 +184,32 @@ public class CaseEndpointsTests
         var created = await CreateCaseAsync(f, a, "Bob", "INV-AAAAAA");
         var inviter = await SignedInAsync(f, PhoneA);
         var invitee = await SignedInAsync(f, PhoneB);
-        await invitee.PostAsJsonAsync("/api/cases/join", new { joinCode = created.JoinCode });
+        await invitee.PostAsJsonAsync("/api/cases/join", new { joinCode = created.JoinCode, consent = true });
         Assert.Equal(HttpStatusCode.NotFound, (await invitee.PostAsync($"/api/cases/{created.Case.Id}/join-code", null)).StatusCode);
         _ = inviter;
+    }
+
+    [Fact]
+    public async Task JoinWithoutConsentIsRejected()
+    {
+        using var f = await NewFactoryAsync();
+        var a = await AddUserAsync(f, PhoneA, "Alice");
+        await AddUserAsync(f, PhoneB, "Bob");
+        var created = await CreateCaseAsync(f, a, "Bob", "INV-AAAAAA");
+        var invitee = await SignedInAsync(f, PhoneB);
+
+        foreach (var body in new object[] { new { joinCode = created.JoinCode }, new { joinCode = created.JoinCode, consent = false } })
+        {
+            var res = await invitee.PostAsJsonAsync("/api/cases/join", body);
+            Assert.Equal(HttpStatusCode.BadRequest, res.StatusCode);
+            Assert.Equal("Please agree to receive text messages to continue.", (await JsonOf(res)).GetProperty("error").GetString());
+        }
+        await f.WithDbAsync(async db =>
+        {
+            Assert.Empty(db.ConsentRecords);
+            Assert.Empty(db.JoinAttempts.Where(j => j.ClientIp != null));
+            Assert.Equal(CaseStatus.Pending, (await db.Cases.FirstAsync(c => c.Id == created.Case.Id)).Status);
+        });
     }
 
     [Fact]
@@ -198,11 +221,11 @@ public class CaseEndpointsTests
 
         for (var i = 0; i < 5; i++)
         {
-            var bad = await client.PostAsJsonAsync("/api/cases/join", new { joinCode = "000000" });
+            var bad = await client.PostAsJsonAsync("/api/cases/join", new { joinCode = "000000", consent = true });
             Assert.Equal(HttpStatusCode.BadRequest, bad.StatusCode);
             Assert.Equal("That join code isn't valid.", (await JsonOf(bad)).GetProperty("error").GetString());
         }
-        var limited = await client.PostAsJsonAsync("/api/cases/join", new { joinCode = "000000" });
+        var limited = await client.PostAsJsonAsync("/api/cases/join", new { joinCode = "000000", consent = true });
         Assert.Equal(HttpStatusCode.TooManyRequests, limited.StatusCode);
     }
 
