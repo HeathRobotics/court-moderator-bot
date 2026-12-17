@@ -58,6 +58,8 @@ builder.Services.AddScoped<CourtModerator.Api.Auth.OtpService>();
 builder.Services.AddScoped<DecisionApplier>();
 builder.Services.AddHostedService<ModerationWorker>();
 
+builder.Services.AddPortalAuth(builder.Configuration);
+
 var app = builder.Build();
 
 // Production applies pending EF migrations before the worker starts. Safe because the
@@ -72,10 +74,13 @@ if (app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
 // because A2P 10DLC campaign reviewers are given these exact URLs.
 app.UsePublicPages();
 app.UseStaticFiles();
+app.UseAuthentication();
+app.UseAuthorization();
 
 app.MapGet("/health", () => "ok");
 app.MapSmsWebhook();
 app.MapSmsStatusWebhook();
+app.MapPortalApi();
 
 app.Run();
 

@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace CourtModerator.Api.Data;
 
-public class AppDbContext : DbContext
+public class AppDbContext : DbContext, Microsoft.AspNetCore.DataProtection.EntityFrameworkCore.IDataProtectionKeyContext
 {
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
 
@@ -24,6 +24,7 @@ public class AppDbContext : DbContext
     public DbSet<OtpChallenge> OtpChallenges => Set<OtpChallenge>();
     public DbSet<UnknownSenderReply> UnknownSenderReplies => Set<UnknownSenderReply>();
     public DbSet<JoinAttempt> JoinAttempts => Set<JoinAttempt>();
+    public DbSet<Microsoft.AspNetCore.DataProtection.EntityFrameworkCore.DataProtectionKey> DataProtectionKeys => Set<Microsoft.AspNetCore.DataProtection.EntityFrameworkCore.DataProtectionKey>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
