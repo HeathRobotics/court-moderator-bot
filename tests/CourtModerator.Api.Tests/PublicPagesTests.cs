@@ -77,6 +77,16 @@ public class PublicPagesTests
         Assert.DoesNotContain("court-moderator-bot", html);
     }
 
+    [Theory]
+    [InlineData("/privacy")]
+    [InlineData("/terms")]
+    public async Task PoliciesListTheSupportEmail(string path)
+    {
+        var html = await GetHtmlAsync(path);
+
+        Assert.Contains("<a href=\"mailto:todd.heath@hashratetrading.com\">todd.heath@hashratetrading.com</a>", html);
+    }
+
     [Fact]
     public async Task ConsentNamesTheCompanySendingTheTexts()
     {
