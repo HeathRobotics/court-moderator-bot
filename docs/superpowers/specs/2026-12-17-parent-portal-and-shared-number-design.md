@@ -160,6 +160,9 @@ Two things learned on 2026-12-16/17 reshape that plan:
   - joiner: the registered opt-in confirmation text;
   - first parent: `Court Moderator: <Name> joined your case #4821.`
   Invalid or expired code: `Court Moderator: that join code isn't valid. Ask for a new one.`
+  After 5 failed JOIN attempts from one phone within 24 hours, further JOIN texts from that
+  phone are ignored for the rest of the window, even with a valid code (added during build, to
+  stop codes being guessed).
 - A phone that is already the other party in that case, or is the first parent, cannot join
   it.
 
@@ -188,8 +191,16 @@ Evaluated in this order for a text from phone P:
      recipient question; options ordered alphabetically by name; duplicate names show the
      case ID too (`1) Alice (#4821)`).
 - **Recipient question answers**: the option number, the name, or `n) Name`, case- and
-  space-insensitive. An unmatched reply of 20 characters or fewer (likely a typo such as
-  `Alcie`) repeats the question; anything longer is a new message and cancels the question.
+  space-insensitive; `#4821` and `Alice (#4821)` also work. An unmatched single word of
+  20 characters or fewer (likely a typo such as `Alcie`) repeats the question once; anything
+  else (e.g. `be there at 5`) cancels the question with the abandoned notice and is handled
+  as a new message (revised during build).
+- **Options change while a question is open**: if any case shown in the question is no longer
+  active, the question expires; a reply that would have answered it is dropped, never routed
+  to the remaining case (revised during build).
+- **Newest question wins**: if a rephrase offer is sent while a recipient question is open,
+  the question is cancelled with the abandoned notice first, so `1`/`2`/`3` then answer the
+  offer (revised during build).
 - **Expiry**: a held text expires after 30 minutes. The app may be scaled to zero, so expiry
   is noticed lazily: the next time the sender texts, they are told `Court Moderator: your
   earlier message wasn't sent because we didn't hear which person it was for.` before the new
@@ -252,7 +263,7 @@ Evaluated in this order for a text from phone P:
 - Join by SMS uses the name the first parent typed; the joiner can't set their own name yet.
 - The recipient never sees whether a message was AI-suggested or moderated.
 - Held-text expiry is reported on the sender's next text, not immediately.
-- A short unmatched reply (≤ 20 characters) re-asks; a longer one is a new message and cancels
-  the question (the held text is not sent, and the sender is told).
+- A single-word unmatched reply (≤ 20 characters) re-asks once; anything else is a new message
+  and cancels the question (the held text is not sent, and the sender is told).
 - Unknown phones get one informational reply per day.
 - Sessions last 7 days of inactivity.
