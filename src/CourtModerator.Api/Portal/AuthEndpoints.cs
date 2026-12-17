@@ -32,6 +32,7 @@ public static class AuthEndpoints
         api.MapPost("/auth/logout", (Delegate)Logout);
         api.MapGet("/me", Me).RequireAuthorization();
         api.MapCaseEndpoints();
+        api.MapAdminEndpoints();
         return api;
     }
 
