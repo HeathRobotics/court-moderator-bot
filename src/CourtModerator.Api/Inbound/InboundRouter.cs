@@ -33,14 +33,15 @@ public sealed class InboundRouter
 
     /// <summary>
     /// Rebuilds the options of an earlier question in the order it showed them, keeping only cases
-    /// that are still Active and that the user is still a party of.
+    /// the user is still a party of and, when <paramref name="activeOnly"/>, that are still Active.
     /// </summary>
     public async Task<IReadOnlyList<CaseOption>> OptionsForCasesAsync(
-        AppDbContext db, Guid userId, IReadOnlyList<Guid> caseIds, CancellationToken ct)
+        AppDbContext db, Guid userId, IReadOnlyList<Guid> caseIds, CancellationToken ct, bool activeOnly = true)
     {
         var cases = await db.Cases
             .Include(c => c.Parties)
-            .Where(c => caseIds.Contains(c.Id) && c.Status == CaseStatus.Active && c.Parties.Any(p => p.UserId == userId))
+            .Where(c => caseIds.Contains(c.Id) && (!activeOnly || c.Status == CaseStatus.Active)
+                && c.Parties.Any(p => p.UserId == userId))
             .ToListAsync(ct);
         return caseIds
             .Select(id => cases.FirstOrDefault(c => c.Id == id))

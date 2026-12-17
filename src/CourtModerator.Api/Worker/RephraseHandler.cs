@@ -1,6 +1,7 @@
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Domain;
 using CourtModerator.Api.Floor;
+using CourtModerator.Api.Inbound;
 using CourtModerator.Api.Moderation;
 using CourtModerator.Api.Sms;
 using Microsoft.EntityFrameworkCore;
@@ -19,14 +20,17 @@ public sealed class RephraseHandler
     private readonly IAuditLog _auditLog;
     private readonly IModerator _moderator;
     private readonly ILogger<RephraseHandler> _logger;
+    private readonly TimeProvider _clock;
 
     public RephraseHandler(
         AppDbContext db,
         ISmsSender smsSender,
         IAuditLog auditLog,
         IModerator moderator,
-        ILogger<RephraseHandler> logger)
+        ILogger<RephraseHandler> logger,
+        TimeProvider? clock = null)
     {
+        _clock = clock ?? TimeProvider.System;
         _db = db;
         _smsSender = smsSender;
         _auditLog = auditLog;
@@ -67,6 +71,9 @@ public sealed class RephraseHandler
                 var options = !isHeated ? SmsCopy.RephraseOptions
                     : hasRewrite ? SmsCopy.HeatedOptions
                     : SmsCopy.HeatedOptionsNoRewrite;
+                // Newest question wins: re-sending the options supersedes an open recipient question.
+                await OpenRoutingQuestion.AbandonForRephraseOfferAsync(
+                    _db, _smsSender, _clock, _logger, sender.UserId, twilioNumber, sender.PhoneE164, ct);
                 await _smsSender.SendAsync(twilioNumber, sender.PhoneE164, options, ct);
                 break;
         }

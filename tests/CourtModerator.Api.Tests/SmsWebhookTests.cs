@@ -678,7 +678,10 @@ public sealed class SmsWebhookTests : IAsyncLifetime
         var pending = await db.Messages.SingleAsync(m => m.Id == pendingId);
         Assert.NotNull(pending.RephraseResolvedAt);
         Assert.Empty(await db.AuditEntries.Where(e => e.EventType == "rephrase.reply").ToListAsync());
-        Assert.Single(await db.AuditEntries.Where(e => e.EventType == "rephrase.abandoned").ToListAsync());
+        var abandoned = Assert.Single(await db.AuditEntries.Where(e => e.EventType == "rephrase.abandoned").ToListAsync());
+        // Same case: the superseding message is referenced, as before.
+        using var payload = System.Text.Json.JsonDocument.Parse(abandoned.PayloadJson);
+        Assert.Equal(created.Id, payload.RootElement.GetProperty("supersededByMessageId").GetGuid());
     }
 
     [Theory]
@@ -929,6 +932,8 @@ public sealed class SmsWebhookTests : IAsyncLifetime
         Assert.NotNull(offer.RephraseResolvedAt);
         var abandoned = Assert.Single(await db.AuditEntries.Where(e => e.EventType == "rephrase.abandoned").ToListAsync());
         Assert.Equal(_factory.CaseId, abandoned.CaseId);
+        // The held text is not in any case yet: nothing about it goes on the offer's case floor.
+        AssertPayloadIsOnly(abandoned, pendingId);
         Assert.Single(await RoutingsAsync());
         Assert.Empty(_factory.Queue.Jobs);
     }
@@ -1011,9 +1016,11 @@ public sealed class SmsWebhookTests : IAsyncLifetime
 
         await FromAAsync("1", "SM_closed_answer");
 
-        Assert.Equal([WhichPersonAB, SmsCopy.RoutingExpired, SmsCopy.NoOpenCase], _factory.Sms.Sent.Select(s => s.Body));
+        // "1" answers the expired question; it is dropped, not handled as a new text.
+        Assert.Equal([WhichPersonAB, SmsCopy.RoutingExpired], _factory.Sms.Sent.Select(s => s.Body));
         Assert.Equal("expired", Assert.Single(await RoutingsAsync()).Resolution);
         Assert.Empty(_factory.Queue.Jobs);
+        Assert.Equal(["routing.asked", "routing.expired", "routing.late-answer"], await RoutingEventsAsync());
     }
 
     [Fact]
@@ -1173,5 +1180,137 @@ public sealed class SmsWebhookTests : IAsyncLifetime
         Assert.Equal(_factory.SecondCaseId, message.CaseId);
         Assert.Equal("ok", message.OriginalText);
         Assert.Single(_factory.Queue.Jobs);
+    }
+
+    /// <summary>A cross-case or held-text supersession leaves only the offer's id and a reason.</summary>
+    private static void AssertPayloadIsOnly(AuditEntry abandoned, Guid offerId)
+    {
+        using var payload = System.Text.Json.JsonDocument.Parse(abandoned.PayloadJson);
+        var props = payload.RootElement.EnumerateObject().Select(p => p.Name).OrderBy(n => n).ToList();
+        Assert.Equal(["messageId", "reason"], props);
+        Assert.Equal(offerId, payload.RootElement.GetProperty("messageId").GetGuid());
+        Assert.Equal("newer-text", payload.RootElement.GetProperty("reason").GetString());
+    }
+
+    [Fact]
+    public async Task CrossCaseTextAbandonsOfferWithoutForeignIds()
+    {
+        await _factory.SeedMultiCaseAsync();
+        var pendingId = await SeedPendingAsync(); // offer in case 1006
+
+        await FromAAsync("#2007 running late", "SM_cross_case");
+
+        await using var db = CreateDbContext();
+        var routed = await db.Messages.SingleAsync(m => m.ProviderMessageSid == "SM_cross_case");
+        Assert.Equal(_factory.SecondCaseId, routed.CaseId);
+        var abandoned = Assert.Single(await db.AuditEntries.Where(e => e.EventType == "rephrase.abandoned").ToListAsync());
+        Assert.Equal(_factory.CaseId, abandoned.CaseId);
+        AssertPayloadIsOnly(abandoned, pendingId);
+        Assert.DoesNotContain("SM_cross_case", abandoned.PayloadJson);
+        Assert.DoesNotContain(routed.Id.ToString(), abandoned.PayloadJson);
+    }
+
+    [Fact]
+    public async Task QuestionWithOneCaseClosedDoesNotRenumber()
+    {
+        await _factory.SeedMultiCaseAsync();
+        await FromAAsync("running late", "SM_renum_held");
+        await using (var db = CreateDbContext())
+        {
+            (await db.Cases.SingleAsync(c => c.Id == _factory.CaseId)).Status = CaseStatus.Closed;
+            await db.SaveChangesAsync();
+        }
+
+        // "1" meant Party B (now closed); it must not become Party C.
+        await FromAAsync("1", "SM_renum_answer");
+
+        await using var db2 = CreateDbContext();
+        Assert.Equal(0, await db2.Messages.CountAsync());
+        Assert.Empty(_factory.Queue.Jobs);
+        Assert.Equal("expired", Assert.Single(await RoutingsAsync()).Resolution);
+        Assert.Equal([WhichPersonAB, SmsCopy.RoutingExpired], _factory.Sms.Sent.Select(s => s.Body));
+    }
+
+    [Fact]
+    public async Task LateAnswerAfterTimeoutIsNotRelayed()
+    {
+        await _factory.SeedMultiCaseAsync();
+        await FromAAsync("running late", "SM_late_held");
+        await using (var db = CreateDbContext())
+        {
+            (await db.PendingRoutings.SingleAsync()).ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        await FromAAsync("Party C", "SM_late_answer");
+        await FromAAsync("Party C", "SM_late_answer"); // retry is a no-op
+
+        Assert.Equal([WhichPersonAB, SmsCopy.RoutingExpired], _factory.Sms.Sent.Select(s => s.Body));
+        await using var db2 = CreateDbContext();
+        Assert.Equal(0, await db2.Messages.CountAsync());
+        Assert.Empty(_factory.Queue.Jobs);
+        Assert.Single(await RoutingsAsync());
+    }
+
+    [Fact]
+    public async Task MultiWordShortReplyIsANewMessage()
+    {
+        await _factory.SeedMultiCaseAsync();
+        await FromAAsync("running late", "SM_multi_held");
+
+        await FromAAsync("be there at 5", "SM_multi_new");
+
+        Assert.Equal([WhichPersonAB, SmsCopy.RoutingAbandoned, WhichPersonAB], _factory.Sms.Sent.Select(s => s.Body));
+        var routings = await RoutingsAsync();
+        Assert.Equal(2, routings.Count);
+        Assert.Equal("abandoned", routings[0].Resolution);
+        Assert.Equal("be there at 5", routings[1].Body);
+        Assert.Null(routings[1].ResolvedAt);
+        Assert.Empty(_factory.Queue.Jobs);
+    }
+
+    [Fact]
+    public async Task OptOutWithExpiredQuestionExpiresSilently()
+    {
+        await _factory.SeedMultiCaseAsync();
+        await FromAAsync("running late", "SM_optout_held");
+        await using (var db = CreateDbContext())
+        {
+            (await db.PendingRoutings.SingleAsync()).ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+
+        await FromAAsync("STOP", "SM_optout_stop");
+
+        Assert.Equal([WhichPersonAB], _factory.Sms.Sent.Select(s => s.Body));
+        Assert.Equal("expired", Assert.Single(await RoutingsAsync()).Resolution);
+        Assert.Equal(["routing.asked", "routing.expired", "command.stop"], await RoutingEventsAsync());
+    }
+
+    [Fact]
+    public async Task AfterAnOfferSupersedesTheQuestionOneIsARephraseReply()
+    {
+        await _factory.SeedMultiCaseAsync();
+        await FromAAsync("running late", "SM_r5_held");
+        var pendingId = await SeedPendingAsync(); // the worker created an offer after the question
+
+        // What the worker does before sending the offer (ruling R5).
+        using (var scope = _factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            await OpenRoutingQuestion.AbandonForRephraseOfferAsync(
+                db, _factory.Sms, TimeProvider.System, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+                _factory.UserAId, _factory.TwilioNumber, _factory.PartyAPhone, CancellationToken.None);
+        }
+
+        await FromAAsync("1", "SM_r5_reply");
+
+        Assert.Equal([WhichPersonAB, SmsCopy.RoutingAbandoned], _factory.Sms.Sent.Select(s => s.Body));
+        Assert.Equal("abandoned", Assert.Single(await RoutingsAsync()).Resolution);
+        var job = Assert.Single(_factory.Queue.Jobs);
+        Assert.Equal(pendingId, job.MessageId);
+        Assert.Equal("1", job.RephraseReply);
+        await using var db2 = CreateDbContext();
+        Assert.Equal(1, await db2.Messages.CountAsync()); // only the seeded offer; the held text was not routed
     }
 }

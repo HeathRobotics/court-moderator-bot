@@ -29,6 +29,7 @@ public sealed class DecisionApplier
     private readonly IAuditLog _auditLog;
     private readonly ILogger<DecisionApplier> _logger;
     private readonly RephraseHandler _rephraseHandler;
+    private readonly TimeProvider _clock;
 
     public DecisionApplier(
         AppDbContext db,
@@ -36,8 +37,10 @@ public sealed class DecisionApplier
         ISmsSender smsSender,
         IAuditLog auditLog,
         ILogger<DecisionApplier> logger,
-        RephraseHandler rephraseHandler)
+        RephraseHandler rephraseHandler,
+        TimeProvider? clock = null)
     {
+        _clock = clock ?? TimeProvider.System;
         _db = db;
         _moderator = moderator;
         _smsSender = smsSender;
@@ -226,6 +229,7 @@ public sealed class DecisionApplier
         // Evidentiary floor first: the heated original is recorded before the offer goes out.
         await _auditLog.AppendAsync(caseId, "message.heated", MessageSnapshot.Build(message, decision), ct);
 
+        await AbandonOpenQuestionAsync(twilioNumber, senderParty, ct);
         await NotifySenderAsync(message.Id, twilioNumber, senderParty,
             SmsCopy.RephraseOffer(decision.SuggestedRewrite), ct);
     }
@@ -245,6 +249,9 @@ public sealed class DecisionApplier
         // Evidentiary floor first: the record must exist before any notification.
         await _auditLog.AppendAsync(caseId, "message.blocked", MessageSnapshot.Build(message, decision), ct);
 
+        // Only a blocked message with a rewrite is an open offer ("2" sends the rewrite).
+        if (!string.IsNullOrEmpty(decision.SuggestedRewrite))
+            await AbandonOpenQuestionAsync(twilioNumber, senderParty, ct);
         await NotifySenderAsync(message.Id, twilioNumber, senderParty,
             SmsCopy.BlockedRephrase(decision.SuggestedRewrite), ct);
     }
@@ -266,6 +273,11 @@ public sealed class DecisionApplier
 
         await NotifySenderAsync(message.Id, twilioNumber, senderParty, SmsCopy.CrisisResources, ct);
     }
+
+    /// <summary>Newest question wins: an offer about to go out supersedes an open recipient question.</summary>
+    private Task AbandonOpenQuestionAsync(string twilioNumber, Party senderParty, CancellationToken ct) =>
+        OpenRoutingQuestion.AbandonForRephraseOfferAsync(
+            _db, _smsSender, _clock, _logger, senderParty.UserId, twilioNumber, senderParty.PhoneE164, ct);
 
     private static string RecipientName(Party? recipient) => recipient?.DisplayName ?? "the other parent";
 

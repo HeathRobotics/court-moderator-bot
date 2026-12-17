@@ -154,10 +154,23 @@ public sealed class InboundRouterTests : IDisposable
         await Assert.ThrowsAsync<InvalidOperationException>(() => _router.LoadRouteAsync(_db, c.Id, Guid.NewGuid(), default));
     }
 
+    private sealed class FixedClock(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    [Fact]
+    public async Task RoutingLogIsStampedByTheInjectedClock()
+    {
+        var at = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero);
+        await RoutingLog.AppendAsync(_db, new FixedClock(at), _ryan.Id, "held", new { }, default);
+        Assert.Equal(at, (await _db.RoutingLog.SingleAsync()).At);
+    }
+
     [Fact]
     public async Task RoutingLogAppendsAndSaves()
     {
-        await RoutingLog.AppendAsync(_db, _ryan.Id, "held", new { caseCount = 2 }, default);
+        await RoutingLog.AppendAsync(_db, TimeProvider.System, _ryan.Id, "held", new { caseCount = 2 }, default);
         var e = await _db.RoutingLog.SingleAsync();
         Assert.Equal(_ryan.Id, e.UserId);
         Assert.Equal("held", e.EventType);

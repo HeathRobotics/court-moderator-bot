@@ -34,7 +34,7 @@ public sealed class InboundFlow(
     public static readonly TimeSpan QuestionLifetime = TimeSpan.FromMinutes(30);
     public static readonly TimeSpan UnknownSenderReplyInterval = TimeSpan.FromHours(24);
 
-    /// <summary>An unmatched answer this short is treated as a typo and the question is asked once more.</summary>
+    /// <summary>An unmatched single-word answer this short is treated as a typo and the question is asked once more.</summary>
     private const int ReaskMaxLength = 20;
 
     private readonly InboundRouter _router = new();
@@ -50,12 +50,20 @@ public sealed class InboundFlow(
         }
 
         // 2. Lazy expiry of an earlier recipient question.
-        var open = await ExpireOrLoadOpenQuestionAsync(user, text, ct);
+        var (open, justExpired) = await ExpireOrLoadOpenQuestionAsync(user, text, ct);
 
         // 3. Reserved keywords never touch an open question.
         if (CommandParser.Keywords.Contains(text.Body.Trim()))
         {
             await HandleCommandAsync(user, text, ct);
+            return;
+        }
+
+        // 3b. A late answer to a question that just expired is never relayed as a new text: "1"
+        // meant an option the user saw, which may now be a different person or gone.
+        if (open is null && justExpired.Any(shown => RecipientChoice.MatchAnswer(text.Body, shown) is not null))
+        {
+            await DropLateAnswerAsync(user, text, ct);
             return;
         }
 
@@ -114,8 +122,12 @@ public sealed class InboundFlow(
     /// (telling the user), and returns the question that is still open, with its options rebuilt
     /// in the order the question showed them.
     /// </summary>
-    private async Task<(PendingRouting Held, IReadOnlyList<CaseOption> Options)?> ExpireOrLoadOpenQuestionAsync(
-        User user, InboundText text, CancellationToken ct)
+    /// <returns>
+    /// The open question (or null) and, for each question expired just now, its options as the
+    /// question showed them (inactive cases included).
+    /// </returns>
+    private async Task<((PendingRouting Held, IReadOnlyList<CaseOption> Options)? Open, List<IReadOnlyList<CaseOption>> JustExpired)>
+        ExpireOrLoadOpenQuestionAsync(User user, InboundText text, CancellationToken ct)
     {
         // Client-side ordering: SQLite cannot ORDER BY DateTimeOffset.
         var unresolved = (await db.PendingRoutings
@@ -126,16 +138,24 @@ public sealed class InboundFlow(
 
         var now = clock.GetUtcNow();
         (PendingRouting, IReadOnlyList<CaseOption>)? open = null;
+        var justExpired = new List<IReadOnlyList<CaseOption>>();
         foreach (var held in unresolved)
         {
-            var options = await _router.OptionsForCasesAsync(db, user.Id, StoredCaseIds(held), ct);
-            if (held.ExpiresAt <= now || options.Count == 0)
+            var stored = StoredCaseIds(held);
+            var options = await _router.OptionsForCasesAsync(db, user.Id, stored, ct);
+            // If any case the question showed is gone, the numbers the user saw no longer line up
+            // with the options, so the question cannot be answered safely: it expires.
+            if (held.ExpiresAt <= now || options.Count == 0 || options.Count < stored.Count)
             {
                 held.ResolvedAt = now;
                 held.Resolution = "expired";
-                await RoutingLog.AppendAsync(db, user.Id, "routing.expired",
-                    new { pendingRoutingId = held.Id, heldMessageSid = held.MessageSid, MessageSid = text.MessageSid }, ct);
-                await NotifyAsync(text, SmsCopy.RoutingExpired, ct);
+                // Never text a number that is opting out; the expiry is only logged.
+                var silent = CommandParser.IsOptOut(text.Body);
+                await RoutingLog.AppendAsync(db, clock, user.Id, "routing.expired",
+                    new { pendingRoutingId = held.Id, heldMessageSid = held.MessageSid, MessageSid = text.MessageSid, notified = !silent }, ct);
+                if (!silent)
+                    await NotifyAsync(text, SmsCopy.RoutingExpired, ct);
+                justExpired.Add(await _router.OptionsForCasesAsync(db, user.Id, stored, ct, activeOnly: false));
                 continue;
             }
 
@@ -144,12 +164,12 @@ public sealed class InboundFlow(
                 // Only one open question per user; a concurrent duplicate keeps the newest.
                 older.Item1.ResolvedAt = now;
                 older.Item1.Resolution = "abandoned";
-                await RoutingLog.AppendAsync(db, user.Id, "routing.abandoned",
+                await RoutingLog.AppendAsync(db, clock, user.Id, "routing.abandoned",
                     new { pendingRoutingId = older.Item1.Id, supersededByPendingRoutingId = held.Id }, ct);
             }
             open = (held, options);
         }
-        return open;
+        return (open, justExpired);
     }
 
     private static IReadOnlyList<Guid> StoredCaseIds(PendingRouting held)
@@ -162,6 +182,13 @@ public sealed class InboundFlow(
         {
             return [];
         }
+    }
+
+    private async Task DropLateAnswerAsync(User user, InboundText text, CancellationToken ct)
+    {
+        if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct)) return;
+        await RoutingLog.AppendAsync(db, clock, user.Id, "routing.late-answer",
+            new { MessageSid = text.MessageSid }, ct);
     }
 
     // ── 3. Keywords ──────────────────────────────────────────────────────
@@ -183,7 +210,7 @@ public sealed class InboundFlow(
         if (active.Count == 1)
             await auditLog.AppendAsync(floorCaseId, $"command.{keyword}", payload, ct);
         else
-            await RoutingLog.AppendAsync(db, user.Id, $"command.{keyword}", payload, ct);
+            await RoutingLog.AppendAsync(db, clock, user.Id, $"command.{keyword}", payload, ct);
 
         if (CommandParser.IsHelp(text.Body))
         {
@@ -224,22 +251,22 @@ public sealed class InboundFlow(
                 return true;
             }
 
-            await RoutingLog.AppendAsync(db, user.Id, "routing.answered",
+            await RoutingLog.AppendAsync(db, clock, user.Id, "routing.answered",
                 new { pendingRoutingId = held.Id, caseId = @case.Id, messageId = message.Id, MessageSid = text.MessageSid }, ct);
-            await AuditAbandonedOfferAsync(offer, new { supersededByMessageId = message.Id }, text, ct);
+            await AuditAbandonedOfferAsync(offer, message, text, ct);
             await relayQueue.EnqueueAsync(new RelayJob(message.Id), ct);
             return true;
         }
 
-        // A short unmatched reply is likely a typo, so ask once more. A text that names its own
-        // recipient ("#4821 ok", "Alice: ok") is a new message, never a typo.
-        var namesRecipient = RecipientChoice.ParsePrefix(text.Body, options) is not null;
-        if (!namesRecipient && text.Body.Trim().Length <= ReaskMaxLength && !held.Reasked)
+        // A short single-word unmatched reply ("Alcie") is likely a typo, so ask once more.
+        // Anything else is a new message. A text that names its own recipient ("#4821 ok",
+        // "Alice: ok") is never a typo.
+        if (LooksLikeATypo(text.Body, options) && !held.Reasked)
         {
             held.Reasked = true;
             if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct)) return true;
 
-            await RoutingLog.AppendAsync(db, user.Id, "routing.reasked",
+            await RoutingLog.AppendAsync(db, clock, user.Id, "routing.reasked",
                 new { pendingRoutingId = held.Id, MessageSid = text.MessageSid }, ct);
             await NotifyAsync(text, SmsCopy.WhichPerson(options), ct);
             return true;
@@ -247,10 +274,18 @@ public sealed class InboundFlow(
 
         held.ResolvedAt = now;
         held.Resolution = "abandoned";
-        await RoutingLog.AppendAsync(db, user.Id, "routing.abandoned",
+        await RoutingLog.AppendAsync(db, clock, user.Id, "routing.abandoned",
             new { pendingRoutingId = held.Id, MessageSid = text.MessageSid }, ct);
         await NotifyAsync(text, SmsCopy.RoutingAbandoned, ct);
         return false;
+    }
+
+    private static bool LooksLikeATypo(string body, IReadOnlyList<CaseOption> options)
+    {
+        var reply = body.Trim();
+        return reply.Length <= ReaskMaxLength
+            && !reply.Any(char.IsWhiteSpace)
+            && RecipientChoice.ParsePrefix(reply, options) is null;
     }
 
     // ── 5. Rephrase reply ────────────────────────────────────────────────
@@ -279,7 +314,7 @@ public sealed class InboundFlow(
                 if (offer is not null) offer.RephraseResolvedAt = now;
                 await db.SaveChangesAsync(ct);
 
-                await AuditAbandonedOfferAsync(offer, new { supersededByMessageId = message.Id }, text, ct);
+                await AuditAbandonedOfferAsync(offer, message, text, ct);
                 await relayQueue.EnqueueAsync(new RelayJob(message.Id), ct);
                 return;
             }
@@ -304,9 +339,9 @@ public sealed class InboundFlow(
 
                 if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct)) return;
 
-                await RoutingLog.AppendAsync(db, user.Id, "routing.asked",
+                await RoutingLog.AppendAsync(db, clock, user.Id, "routing.asked",
                     new { pendingRoutingId = held.Id, options = ask.Options.Select(o => o.CaseId), MessageSid = text.MessageSid }, ct);
-                await AuditAbandonedOfferAsync(offer, new { supersededByPendingRoutingId = held.Id }, text, ct);
+                await AuditAbandonedOfferAsync(offer, supersededBy: null, text, ct);
                 await NotifyAsync(text, SmsCopy.WhichPerson(ask.Options), ct);
                 return;
             }
@@ -331,7 +366,7 @@ public sealed class InboundFlow(
     private async Task NotRoutedAsync(User user, InboundText text, string eventType, string notice, CancellationToken ct)
     {
         if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct)) return;
-        await RoutingLog.AppendAsync(db, user.Id, eventType, new { MessageSid = text.MessageSid }, ct);
+        await RoutingLog.AppendAsync(db, clock, user.Id, eventType, new { MessageSid = text.MessageSid }, ct);
         await NotifyAsync(text, notice, ct);
     }
 
@@ -352,12 +387,18 @@ public sealed class InboundFlow(
         RoutedBy = routedBy,
     };
 
-    /// <summary>The offer's case floor records that a newer text superseded it.</summary>
-    private async Task AuditAbandonedOfferAsync(Message? offer, object supersededBy, InboundText text, CancellationToken ct)
+    /// <summary>
+    /// The offer's case floor records that a newer text superseded it. The payload references the
+    /// superseding message only when it is in the same case: a case floor never carries ids or
+    /// Sids from another case or from a held (unrouted) text.
+    /// </summary>
+    private async Task AuditAbandonedOfferAsync(Message? offer, Message? supersededBy, InboundText text, CancellationToken ct)
     {
         if (offer is null) return;
-        await auditLog.AppendAsync(offer.CaseId, "rephrase.abandoned",
-            new { messageId = offer.Id, supersededBy, MessageSid = text.MessageSid }, ct);
+        object payload = supersededBy is not null && supersededBy.CaseId == offer.CaseId
+            ? new { messageId = offer.Id, supersededByMessageId = supersededBy.Id, MessageSid = text.MessageSid }
+            : new { messageId = offer.Id, reason = "newer-text" };
+        await auditLog.AppendAsync(offer.CaseId, "rephrase.abandoned", payload, ct);
     }
 
     /// <summary>

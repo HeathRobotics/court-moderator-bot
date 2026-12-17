@@ -649,4 +649,85 @@ public sealed class DecisionApplierTests : IDisposable
         _connection.Close();
         _connection.Dispose();
     }
+
+    // ── Newest question wins (ruling R5) ──
+
+    private async Task<(Guid UserId, Guid HeldId)> SeedOpenRecipientQuestionAsync()
+    {
+        var user = new User { Id = Guid.NewGuid(), PhoneE164 = PartyAPhone, DisplayName = "Alice", CreatedAt = DateTimeOffset.UtcNow };
+        _db.Users.Add(user);
+        var party = await _db.Parties.SingleAsync(p => p.Id == PartyAId);
+        party.UserId = user.Id;
+        var held = new PendingRouting
+        {
+            Id = Guid.NewGuid(),
+            UserId = user.Id,
+            Body = "running late",
+            MessageSid = "SM_held",
+            FromE164 = PartyAPhone,
+            ToE164 = TwilioNumber,
+            ReceivedAt = DateTimeOffset.UtcNow,
+            ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(30),
+            OptionCaseIdsJson = "[]",
+        };
+        _db.PendingRoutings.Add(held);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+        return (user.Id, held.Id);
+    }
+
+    [Fact]
+    public async Task RephraseOfferSupersedesOpenRecipientQuestion()
+    {
+        var (userId, heldId) = await SeedOpenRecipientQuestionAsync();
+        var moderator = new FakeModerator(_ =>
+            new ModerationResult(MessageTier.Heated, true, "Accusatory tone", "Calmer version"));
+
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        Assert.Equal(
+            [SmsCopy.RoutingAbandoned, SmsCopy.RephraseOffer("Calmer version")],
+            _smsSender.Sent.Select(s => s.Body));
+        Assert.All(_smsSender.Sent, s => Assert.Equal(PartyAPhone, s.To));
+
+        _db.ChangeTracker.Clear();
+        var held = await _db.PendingRoutings.SingleAsync(p => p.Id == heldId);
+        Assert.Equal("abandoned", held.Resolution);
+        Assert.NotNull(held.ResolvedAt);
+        var log = await _db.RoutingLog.SingleAsync();
+        Assert.Equal(userId, log.UserId);
+        Assert.Equal("routing.abandoned", log.EventType);
+        Assert.Contains("rephrase-offer", log.PayloadJson);
+        // Pre-routing events stay off the case floor.
+        Assert.DoesNotContain("routing.abandoned", await AuditEventTypesAsync());
+    }
+
+    [Fact]
+    public async Task BlockedOfferWithRewriteSupersedesOpenRecipientQuestion()
+    {
+        var (_, heldId) = await SeedOpenRecipientQuestionAsync();
+        var moderator = new FakeModerator(_ =>
+            new ModerationResult(MessageTier.Abusive, true, "Abusive", "Calmer version"));
+
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        Assert.Equal(
+            [SmsCopy.RoutingAbandoned, SmsCopy.BlockedRephrase("Calmer version")],
+            _smsSender.Sent.Select(s => s.Body));
+        _db.ChangeTracker.Clear();
+        Assert.Equal("abandoned", (await _db.PendingRoutings.SingleAsync(p => p.Id == heldId)).Resolution);
+    }
+
+    [Fact]
+    public async Task CleanMessageLeavesOpenRecipientQuestionAlone()
+    {
+        var (_, heldId) = await SeedOpenRecipientQuestionAsync();
+        var moderator = new FakeModerator(_ => new ModerationResult(MessageTier.Clean, true, "ok", null));
+
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        _db.ChangeTracker.Clear();
+        Assert.Null((await _db.PendingRoutings.SingleAsync(p => p.Id == heldId)).ResolvedAt);
+        Assert.DoesNotContain(SmsCopy.RoutingAbandoned, _smsSender.Sent.Select(s => s.Body));
+    }
 }

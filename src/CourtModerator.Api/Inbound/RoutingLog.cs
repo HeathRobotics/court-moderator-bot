@@ -9,16 +9,16 @@ public static class RoutingLog
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    /// <summary>Appends an entry and saves immediately.</summary>
+    /// <summary>Appends an entry stamped with <paramref name="clock"/> and saves immediately.</summary>
     public static async Task AppendAsync(
-        AppDbContext db, Guid userId, string eventType, object payload, CancellationToken ct)
+        AppDbContext db, TimeProvider clock, Guid userId, string eventType, object payload, CancellationToken ct)
     {
         db.RoutingLog.Add(new RoutingLogEntry
         {
             UserId = userId,
             EventType = eventType,
             PayloadJson = JsonSerializer.Serialize(payload, JsonOptions),
-            At = DateTimeOffset.UtcNow,
+            At = clock.GetUtcNow(),
         });
         await db.SaveChangesAsync(ct);
     }
