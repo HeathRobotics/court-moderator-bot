@@ -55,6 +55,7 @@ jobs:
               sqlAdminGroupName="${{ vars.SQL_ADMIN_GROUP_NAME }}" \
               sqlAdminGroupObjectId="${{ vars.SQL_ADMIN_GROUP_ID }}" \
               managedCertificateId="${{ vars.MANAGED_CERTIFICATE_ID }}" \
+              portalCertificateId="${{ vars.PORTAL_CERTIFICATE_ID }}" \
             --query properties.outputs -o json > outputs.json
           echo "APIFQDN=$(jq -r .apiFqdn.value outputs.json)" >> "$GITHUB_ENV"
 

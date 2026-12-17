@@ -5,6 +5,7 @@
 #   2. TXT    asuid.moderator -> environment's domain verification id
 #   3. Add the hostname, issue the managed certificate, bind it (SNI)
 #   4. Save the certificate id as a GitHub variable so every later deploy keeps the binding
+# Portal: HOST=portal.heathrobotics.io CERT_VAR=PORTAL_CERTIFICATE_ID ./infra/bind-domain.sh
 set -euo pipefail
 
 RG="${RG:-rg-court-moderator}"
@@ -13,6 +14,7 @@ ZONE="${ZONE:-heathrobotics.io}"
 ZONE_RG="${ZONE_RG:-rg-heathrobotics-shared}"
 HOST="${HOST:-moderator.heathrobotics.io}"
 APP="${APP:-ca-courtmod-api}"
+CERT_VAR="${CERT_VAR:-MANAGED_CERTIFICATE_ID}"
 ENV_NAME="${ENV_NAME:-cae-courtmod}"
 RECORD="${HOST%.$ZONE}"
 
@@ -38,7 +40,7 @@ az containerapp hostname bind -g "$RG" -n "$APP" --hostname "$HOST" --environmen
 
 CERT_ID=$(az containerapp show -g "$RG" -n "$APP" \
   --query "properties.configuration.ingress.customDomains[?name=='$HOST'].certificateId | [0]" -o tsv)
-gh variable set MANAGED_CERTIFICATE_ID -R "$REPO" --env production -b "$CERT_ID"
+gh variable set "$CERT_VAR" -R "$REPO" --env production -b "$CERT_ID"
 
 echo "==> Done: https://$HOST/health"
 curl -fsS "https://$HOST/health" && echo

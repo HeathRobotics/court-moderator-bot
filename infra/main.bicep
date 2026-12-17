@@ -19,6 +19,12 @@ param customDomain string = 'moderator.heathrobotics.io'
 @description('Resource id of the managed certificate for customDomain. Empty until infra/bind-domain.sh has run; once set, every deploy keeps the binding.')
 param managedCertificateId string = ''
 
+@description('Public hostname for the parents\' portal and the public pages (privacy policy, terms, sign-up) given to A2P campaign reviewers.')
+param portalDomain string = 'portal.heathrobotics.io'
+
+@description('Resource id of the managed certificate for portalDomain. Empty until infra/bind-domain.sh has run for it.')
+param portalCertificateId string = ''
+
 @description('false on the very first run: creates identity, Key Vault and database so secrets can be added before the app (which references them) exists.')
 param deployApp bool = true
 
@@ -174,9 +180,13 @@ resource api 'Microsoft.App/containerApps@2025-07-01' = if (deployApp) {
         targetPort: 8080
         transport: 'auto'
         allowInsecure: false
-        customDomains: empty(managedCertificateId) ? [] : [
-          { name: customDomain, bindingType: 'SniEnabled', certificateId: managedCertificateId }
-        ]
+        customDomains: concat(
+          empty(managedCertificateId) ? [] : [
+            { name: customDomain, bindingType: 'SniEnabled', certificateId: managedCertificateId }
+          ],
+          empty(portalCertificateId) ? [] : [
+            { name: portalDomain, bindingType: 'SniEnabled', certificateId: portalCertificateId }
+          ])
       }
       registries: [{ server: registryServer, identity: identity.id }]
       secrets: [

@@ -59,9 +59,13 @@ public static class SmsCopy
 
     public const string WriteYourOwn = "OK \u2014 send your rewritten message now.";
 
+    /// <summary>
+    /// Reply to HELP / INFO. Carriers require the program name, a help contact and the STOP
+    /// instruction (A2P 10DLC); the wording matches the SMS program terms at /terms.
+    /// </summary>
     public const string HelpMenu =
-        "Messages sent to this number are moderated and relayed to the other parent. " +
-        "Reply STOP to opt out. " +
+        "Court Moderator: messages sent to this number are moderated and relayed to the other parent. " +
+        "Help: portal.heathrobotics.io. Msg & data rates may apply. Reply STOP to opt out. " +
         "For your safety, block the other parent's personal number on your phone " +
         "and keep all contact on this number.";
 

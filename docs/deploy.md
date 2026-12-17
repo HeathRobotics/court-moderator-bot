@@ -1,6 +1,7 @@
 # Deploying Court Moderator to Azure
 
 Public webhook: `https://moderator.heathrobotics.io/sms/inbound`
+Portal and public pages: `https://portal.heathrobotics.io` (`/privacy`, `/terms`, `/signup`), served by the same app.
 
 ## What runs where
 
@@ -11,7 +12,7 @@ Public webhook: `https://moderator.heathrobotics.io/sms/inbound`
 | Secrets | Key Vault `kv-courtmod-*` | Written by the operator only; the app reads them through its managed identity. |
 | Images | Shared registry `acrheathrobotics` | |
 | Logs | Log Analytics, 1 GB/day cap, 30-day retention | |
-| DNS | `heathrobotics.io` zone in `rg-heathrobotics-shared` | CNAME `moderator` + TXT `asuid.moderator`; free managed TLS certificate. |
+| DNS | `heathrobotics.io` zone in `rg-heathrobotics-shared` | CNAME + TXT `asuid.` for `moderator` and `portal`; free managed TLS certificates. Bind the portal with `HOST=portal.heathrobotics.io CERT_VAR=PORTAL_CERTIFICATE_ID ./infra/bind-domain.sh`. |
 
 Resource group: `rg-court-moderator` (East US). Expected Azure cost: about $5–7/month, mostly the SQL Basic database.
 
