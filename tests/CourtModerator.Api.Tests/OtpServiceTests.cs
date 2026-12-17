@@ -160,6 +160,54 @@ public sealed class OtpServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task VoidedNewestChallengeDoesNotFallBackToOlder()
+    {
+        await Request();
+        var older = LastCode();
+        _clock.Advance(TimeSpan.FromSeconds(61));
+        await Request();
+        var newer = LastCode();
+        if (older == newer) return;
+        var wrong = Enumerable.Range(0, 1000).Select(i => i.ToString("D6")).First(c => c != older && c != newer);
+
+        for (var i = 0; i < 5; i++) await _otp.VerifyAsync(Phone, wrong, CancellationToken.None);
+
+        Assert.Null(await _otp.VerifyAsync(Phone, older, CancellationToken.None));
+        Assert.Null(await _otp.VerifyAsync(Phone, newer, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task CorrectCodeOnTheFifthAttemptStillSucceeds()
+    {
+        await Request();
+        var wrong = LastCode() == "000000" ? "111111" : "000000";
+        for (var i = 0; i < 4; i++) Assert.Null(await _otp.VerifyAsync(Phone, wrong, CancellationToken.None));
+
+        Assert.NotNull(await _otp.VerifyAsync(Phone, LastCode(), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task ExpiredChallengeCannotBeConsumed()
+    {
+        await Request();
+        var code = LastCode();
+        _clock.Advance(TimeSpan.FromMinutes(11));
+
+        Assert.Null(await _otp.VerifyAsync(Phone, code, CancellationToken.None));
+        Assert.Null((await _db.OtpChallenges.AsNoTracking().SingleAsync()).ConsumedAt);
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData(null)]
+    public async Task BlankCodeFailsWithoutThrowing(string? code)
+    {
+        await Request();
+        Assert.Null(await _otp.VerifyAsync(Phone, code!, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task MissingKeyThrows()
     {
         var otp = new OtpService(_db, _sms, new ConfigurationBuilder().Build(), _clock);

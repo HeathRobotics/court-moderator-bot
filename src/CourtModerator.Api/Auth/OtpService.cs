@@ -63,30 +63,38 @@ public sealed class OtpService(AppDbContext db, ISmsSender sms, IConfiguration c
         return OtpRequestOutcome.Sent;
     }
 
-    /// <summary>The consumed challenge when the code is right for the newest live challenge; otherwise null.</summary>
+    /// <summary>
+    /// The consumed challenge when the code is right for the newest live challenge; otherwise null.
+    /// FailedAttempts counts attempts: each is recorded by a conditional UPDATE before the
+    /// comparison, so concurrent guesses cannot exceed <see cref="MaxFailedAttempts"/>.
+    /// </summary>
     public async Task<OtpChallenge?> VerifyAsync(string phoneE164, string code, CancellationToken ct)
     {
         var key = Key();
+        if (string.IsNullOrWhiteSpace(code)) return null;
         var now = clock.GetUtcNow();
 
+        // Newest unconsumed, unexpired challenge; never fall back to an older one.
         var live = (await db.OtpChallenges.AsNoTracking()
                 .Where(c => c.PhoneE164 == phoneE164 && c.ConsumedAt == null).ToListAsync(ct))
-            .Where(c => c.ExpiresAt > now && c.FailedAttempts < MaxFailedAttempts)
+            .Where(c => c.ExpiresAt > now)
             .OrderByDescending(c => c.CreatedAt)
             .FirstOrDefault();
-        if (live is null) return null;
+        if (live is null || live.FailedAttempts >= MaxFailedAttempts) return null;
+
+        // Spend an attempt first; zero rows means the cap was reached (or it was consumed) meanwhile.
+        var spent = await db.OtpChallenges
+            .Where(c => c.Id == live.Id && c.FailedAttempts < MaxFailedAttempts && c.ConsumedAt == null)
+            .ExecuteUpdateAsync(s => s.SetProperty(c => c.FailedAttempts, c => c.FailedAttempts + 1), ct);
+        if (spent != 1) return null;
 
         var expected = Encoding.UTF8.GetBytes(live.CodeHash);
         var actual = Encoding.UTF8.GetBytes(Hash(key, code.Trim()));
-        if (!CryptographicOperations.FixedTimeEquals(expected, actual))
-        {
-            await db.OtpChallenges.Where(c => c.Id == live.Id)
-                .ExecuteUpdateAsync(s => s.SetProperty(c => c.FailedAttempts, c => c.FailedAttempts + 1), ct);
-            return null;
-        }
+        if (!CryptographicOperations.FixedTimeEquals(expected, actual)) return null;
 
         // Atomic single use: only one caller flips ConsumedAt from null.
-        var consumed = await db.OtpChallenges.Where(c => c.Id == live.Id && c.ConsumedAt == null)
+        var consumed = await db.OtpChallenges
+            .Where(c => c.Id == live.Id && c.ConsumedAt == null && c.FailedAttempts <= MaxFailedAttempts)
             .ExecuteUpdateAsync(s => s.SetProperty(c => c.ConsumedAt, now), ct);
         if (consumed != 1) return null;
         live.ConsumedAt = now;
