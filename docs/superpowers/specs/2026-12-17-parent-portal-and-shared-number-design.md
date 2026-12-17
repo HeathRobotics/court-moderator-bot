@@ -165,13 +165,15 @@ Two things learned on 2026-12-16/17 reshape that plan:
 
 ### Routing on the shared number (inbound)
 Evaluated in this order for a text from phone P:
-1. **Open question** for P's user (at most one at a time across all their cases): a rephrase
+1. **Reserved keywords** (HELP, STOP, …) are checked first, so STOP or HELP never answers or
+   cancels an open question (revised during planning).
+2. **Open question** for P's user (at most one at a time across all their cases): a rephrase
    offer (existing `1`/`2`/`3`) or a recipient question (new). A reply that answers it is
    handled. A non-answer is treated as a new message and **cancels** the open question
    (rephrase: existing `rephrase.abandoned`; recipient question: `routing.abandoned`, the
-   held text is not sent and the sender is told so).
-2. **Reserved keywords** (HELP, STOP, …) — as today. HELP for a user with several active
-   cases adds: `To pick a person, start with #<case ID> or their name and a colon.`
+   held text is not sent and the sender is told `Court Moderator: your earlier message wasn't
+   sent because you sent a new one before choosing a person.`). HELP for a user with several
+   active cases adds: `To pick a person, start with #<case ID> or their name and a colon.`
 3. **`JOIN <code>`**.
 4. **Unknown phone**: one reply per 24 h: `Court Moderator: this number is for invited
    members. Learn more at portal.heathrobotics.io. Reply STOP to opt out.` Logged, not
@@ -181,7 +183,8 @@ Evaluated in this order for a text from phone P:
    - 1: route there; a leading `#ID` or `Name:` matching that case is stripped too.
    - 2+: leading `#ID` of one of their active cases → that case. Leading `<Name>:` matching
      exactly one other party's display name (case-insensitive, trimmed) → that case. Prefix
-     stripped; if nothing is left, ask for the message. Otherwise hold the text and ask the
+     stripped; if nothing is left, reply `Court Moderator: your message to <Name> was empty,
+     so nothing was sent.` Otherwise hold the text and ask the
      recipient question; options ordered alphabetically by name; duplicate names show the
      case ID too (`1) Alice (#4821)`).
 - **Recipient question answers**: the option number, the name, or `n) Name`, case- and
@@ -193,13 +196,14 @@ Evaluated in this order for a text from phone P:
   text is handled. (Changes the earlier proposal of an immediate notice — no timers run while
   idle.)
 - **Records**: the held text, the question, the answer and any expiry/abandonment go to a
-  **per-user routing log** (not any case floor). When a text is routed, the case floor's
-  existing `message.received` gains `routedBy` (`only-case`, `case-id`, `name`, `question`)
-  and the original receive time.
+  **per-user routing log** (not any case floor). When a text is routed, its message records
+  `routedBy` (`only-case`, `case-id`, `name`, `question`) and the original receive time, and
+  every floor snapshot of that message carries `routedBy` (revised during planning: there is
+  no `message.received` floor event).
 
 ### Outbound
 - Relays are prefixed `<sender display name>: ` — applies to clean messages, "send as
-  written" and accepted AI versions. The floor records the exact text sent.
+  written" and accepted AI versions. The floor records the exact text sent (`relayedText`).
 - All system texts begin `Court Moderator:` except relays and receipts, which are already
   self-explanatory. Receipts keep `The message was delivered to <Name>.`
 
