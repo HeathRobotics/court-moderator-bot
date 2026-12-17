@@ -163,6 +163,7 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
         {
             Id = caseId,
             CreatedAt = DateTimeOffset.UtcNow,
+            ShortId = "1006",
             Status = CaseStatus.Active,
         };
         db.Cases.Add(caseEntity);

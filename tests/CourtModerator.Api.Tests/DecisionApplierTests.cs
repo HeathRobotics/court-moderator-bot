@@ -62,6 +62,7 @@ public sealed class DecisionApplierTests : IDisposable
         {
             Id = CaseId,
             CreatedAt = DateTimeOffset.UtcNow,
+            ShortId = "1002",
             Status = CaseStatus.Active,
             Parties = new List<Party>
             {

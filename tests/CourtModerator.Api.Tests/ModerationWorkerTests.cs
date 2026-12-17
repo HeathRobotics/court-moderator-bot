@@ -41,6 +41,7 @@ public sealed class ModerationWorkerTests : IDisposable
             {
                 Id = caseId,
                 CreatedAt = DateTimeOffset.UtcNow,
+                ShortId = "1003",
                 Parties =
                 [
                     new Party { Id = a, CaseId = caseId, PhoneE164 = "+1", Role = PartyRole.Inviter },

@@ -24,6 +24,9 @@ public class Message
     public int? CarrierErrorCode { get; set; }
     public DateTimeOffset? CarrierStatusAt { get; set; }
 
+    /// <summary>How an inbound message was routed to its case: only-case, case-id, name or question.</summary>
+    public string? RoutedBy { get; set; }
+
     public Case? Case { get; set; }
     public Party? FromParty { get; set; }
     public Party? ToParty { get; set; }

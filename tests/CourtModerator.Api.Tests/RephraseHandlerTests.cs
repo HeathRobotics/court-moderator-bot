@@ -38,6 +38,7 @@ public sealed class RephraseHandlerTests : IDisposable
         {
             Id = _caseId,
             CreatedAt = DateTimeOffset.UtcNow,
+            ShortId = "1004",
             Status = CaseStatus.Active,
             Parties =
             [
