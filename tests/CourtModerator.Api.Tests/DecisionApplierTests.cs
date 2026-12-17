@@ -145,6 +145,23 @@ public sealed class DecisionApplierTests : IDisposable
     // -------------------------------------------------------------------------
 
     [Fact]
+    public async Task CleanRelayIsPrefixedWithSenderName()
+    {
+        var moderator = new FakeModerator(_ => new ModerationResult(MessageTier.Clean, true, "ok", null));
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        var body = Assert.Single(_smsSender.Sent).Body;
+        Assert.Equal($"Alice: {OriginalText}", body);
+        Assert.Equal(OriginalText, (await ReloadMessageAsync()).FinalText);
+
+        AuditEntry? delivered = null;
+        await foreach (var e in _auditLog.ReadAsync(CaseId, CancellationToken.None))
+            if (e.EventType == "message.delivered") delivered = e;
+        Assert.NotNull(delivered);
+        Assert.Equal(body, SnapshotAssert.Snapshot(delivered!).Str("relayedText"));
+    }
+
+    [Fact]
     public async Task CleanDelivers()
     {
         // Arrange: moderator returns Clean
@@ -160,7 +177,7 @@ public sealed class DecisionApplierTests : IDisposable
         var sms = _smsSender.Sent[0];
         Assert.Equal(TwilioNumber, sms.From);
         Assert.Equal(PartyBPhone, sms.To);
-        Assert.Equal(OriginalText, sms.Body);
+        Assert.Equal($"Alice: {OriginalText}", sms.Body);
 
         // Message state
         var msg = await ReloadMessageAsync();
@@ -600,7 +617,7 @@ public sealed class DecisionApplierTests : IDisposable
         Assert.Equal(new[] { "A calmer version." }, moderatedTexts);
         var sms = Assert.Single(_smsSender.Sent);
         Assert.Equal(PartyBPhone, sms.To);
-        Assert.Equal("A calmer version.", sms.Body);
+        Assert.Equal("Alice: A calmer version.", sms.Body);
         var msg = await ReloadMessageAsync();
         Assert.Equal(Authorship.Ai, msg.Authorship);
         Assert.Contains("message.delivered.ai", await AuditEventTypesAsync());
@@ -619,7 +636,7 @@ public sealed class DecisionApplierTests : IDisposable
         await BuildApplier(moderator).ApplyAsync(new RelayJob(MessageId), CancellationToken.None);
 
         Assert.Equal(new[] { OriginalText }, moderatedTexts);
-        Assert.Equal(OriginalText, Assert.Single(_smsSender.Sent).Body);
+        Assert.Equal($"Alice: {OriginalText}", Assert.Single(_smsSender.Sent).Body);
         Assert.Equal(DeliveryState.Delivered, (await ReloadMessageAsync()).DeliveryState);
     }
 

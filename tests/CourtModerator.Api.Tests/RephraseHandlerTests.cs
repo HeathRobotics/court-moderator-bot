@@ -122,7 +122,7 @@ public sealed class RephraseHandlerTests : IDisposable
         var sent = Assert.Single(_sms.Sent);
         Assert.Equal(TwilioNumber, sent.From);
         Assert.Equal(RecipientPhone, sent.To);
-        Assert.Equal(Rewrite, sent.Body);
+        Assert.Equal($"A: {Rewrite}", sent.Body);
         Assert.DoesNotContain(Original, sent.Body);
 
         var m = await ReloadAsync();
@@ -318,6 +318,30 @@ public sealed class RephraseHandlerTests : IDisposable
         _db.ChangeTracker.Clear();
     }
 
+    private async Task AssertRelayedTextAsync(string eventType, string expectedBody, string expectedFinalText)
+    {
+        Assert.Equal(expectedBody, Assert.Single(_sms.Sent).Body);
+        Assert.Equal(expectedFinalText, (await ReloadAsync()).FinalText);
+        var entry = (await AuditAsync()).Single(e => e.EventType == eventType);
+        Assert.Equal(expectedBody, SnapshotAssert.Snapshot(entry).Str("relayedText"));
+    }
+
+    [Fact]
+    public async Task SendAsWrittenIsPrefixed()
+    {
+        var (sender, pending) = await LoadAsync();
+        await Handler().HandleAsync(sender, pending, "3", CancellationToken.None);
+        await AssertRelayedTextAsync("message.delivered.heated", $"A: {Original}", Original);
+    }
+
+    [Fact]
+    public async Task AiVersionIsPrefixed()
+    {
+        var (sender, pending) = await LoadAsync();
+        await Handler().HandleAsync(sender, pending, "2", CancellationToken.None);
+        await AssertRelayedTextAsync("message.delivered.ai", $"A: {Rewrite}", Rewrite);
+    }
+
     [Fact]
     public async Task SendAsWrittenDeliversHeatedOriginal()
     {
@@ -327,7 +351,7 @@ public sealed class RephraseHandlerTests : IDisposable
         var sent = Assert.Single(_sms.Sent);
         Assert.Equal(TwilioNumber, sent.From);
         Assert.Equal(RecipientPhone, sent.To);
-        Assert.Equal(Original, sent.Body);
+        Assert.Equal($"A: {Original}", sent.Body);
 
         var m = await ReloadAsync();
         Assert.Equal(DeliveryState.Delivered, m.DeliveryState);

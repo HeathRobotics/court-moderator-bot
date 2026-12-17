@@ -85,11 +85,12 @@ public sealed class RephraseHandler
         pending.FinalText = pending.OriginalText;
         pending.Authorship = Authorship.User;
         pending.RephraseResolvedAt = DateTimeOffset.UtcNow;
+        var relayBody = SmsCopy.Relay(sender.DisplayName, pending.OriginalText);
 
         try
         {
             pending.RelayMessageSid =
-                await _smsSender.RelayAsync(twilioNumber, recipient.PhoneE164, pending.OriginalText, ct);
+                await _smsSender.RelayAsync(twilioNumber, recipient.PhoneE164, relayBody, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -113,7 +114,7 @@ public sealed class RephraseHandler
         await _auditLog.AppendAsync(
             pending.CaseId,
             "message.delivered.heated",
-            MessageSnapshot.Build(pending, decision),
+            MessageSnapshot.Build(pending, decision, ("relayedText", relayBody)),
             ct);
     }
 
@@ -135,10 +136,11 @@ public sealed class RephraseHandler
         pending.FinalText = rewrite;
         pending.Authorship = Authorship.Ai;
         pending.RephraseResolvedAt = DateTimeOffset.UtcNow;
+        var relayBody = SmsCopy.Relay(sender.DisplayName, rewrite);
 
         try
         {
-            pending.RelayMessageSid = await _smsSender.RelayAsync(twilioNumber, recipient.PhoneE164, rewrite, ct);
+            pending.RelayMessageSid = await _smsSender.RelayAsync(twilioNumber, recipient.PhoneE164, relayBody, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -163,7 +165,8 @@ public sealed class RephraseHandler
         await _auditLog.AppendAsync(
             pending.CaseId,
             "message.delivered.ai",
-            MessageSnapshot.Build(pending, decision, ("originalTier", pending.Tier?.ToString())),
+            MessageSnapshot.Build(pending, decision,
+                ("originalTier", pending.Tier?.ToString()), ("relayedText", relayBody)),
             ct);
     }
 

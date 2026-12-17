@@ -5,6 +5,10 @@ namespace CourtModerator.Api.Tests;
 public sealed class SmsCopyTests
 {
     [Fact]
+    public void RelayPrefixesTheSenderName() =>
+        Assert.Equal("Stephanie: Can we switch pickup to 5:30?", SmsCopy.Relay("Stephanie", "Can we switch pickup to 5:30?"));
+
+    [Fact]
     public void HeatedOfferWithRewriteListsAllThreeOptions()
     {
         var body = SmsCopy.RephraseOffer("Calmer version");

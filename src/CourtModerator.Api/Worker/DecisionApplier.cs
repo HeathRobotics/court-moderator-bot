@@ -176,6 +176,7 @@ public sealed class DecisionApplier
     {
         message.FinalText = message.OriginalText;
         message.Authorship = Authorship.User;
+        var relayBody = SmsCopy.Relay(senderParty.DisplayName, message.OriginalText);
 
         // Send first; only mark Delivered once the send has succeeded.
         if (recipientParty is not null)
@@ -183,7 +184,7 @@ public sealed class DecisionApplier
             try
             {
                 message.RelayMessageSid =
-                    await _smsSender.RelayAsync(twilioNumber, recipientParty.PhoneE164, message.OriginalText, ct);
+                    await _smsSender.RelayAsync(twilioNumber, recipientParty.PhoneE164, relayBody, ct);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -206,7 +207,8 @@ public sealed class DecisionApplier
         message.DeliveredAt = DateTimeOffset.UtcNow;
         await _db.SaveChangesAsync(ct);
 
-        await _auditLog.AppendAsync(caseId, "message.delivered", MessageSnapshot.Build(message, decision), ct);
+        await _auditLog.AppendAsync(caseId, "message.delivered",
+            MessageSnapshot.Build(message, decision, ("relayedText", relayBody)), ct);
     }
 
     private async Task ApplyHeatedAsync(

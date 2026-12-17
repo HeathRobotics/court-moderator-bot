@@ -6,6 +6,12 @@ namespace CourtModerator.Api.Worker;
 /// </summary>
 public static class SmsCopy
 {
+    /// <summary>
+    /// Body of a relayed text. All cases share one platform number, so the recipient needs to see
+    /// who wrote it.
+    /// </summary>
+    public static string Relay(string senderName, string text) => $"{senderName}: {text}";
+
     // ── Delivery receipts: every sender is told whether each relayed message arrived. ──
 
     /// <summary>Sent to the sender once the carrier confirms the relay reached the recipient.</summary>
