@@ -73,15 +73,149 @@ public class AuthEndpointsTests
     }
 
     [Fact]
-    public async Task SecondCodeRequestWithinAMinuteIs429()
+    public async Task SigninLooksIdenticalWhenThrottledKnownOrUnknown()
     {
         using var f = await NewFactoryAsync();
         await AddUserAsync(f, Phone, "Known");
         var client = f.NewAppClient();
-        (await client.PostAsJsonAsync("/api/auth/code", new { phone = Phone, mode = "signin" })).EnsureSuccessStatusCode();
-        var again = await client.PostAsJsonAsync("/api/auth/code", new { phone = Phone, mode = "signin" });
-        Assert.Equal(HttpStatusCode.TooManyRequests, again.StatusCode);
-        Assert.Equal("Please wait a minute and try again.", (await JsonOf(again)).GetProperty("error").GetString());
+        var results = new List<(HttpStatusCode, string)>();
+        foreach (var phone in new[] { Phone, "+15550004444", Phone, "+15550004444" })
+        {
+            var r = await client.PostAsJsonAsync("/api/auth/code", new { phone, mode = "signin" });
+            results.Add((r.StatusCode, await r.Content.ReadAsStringAsync()));
+        }
+        Assert.All(results, r => Assert.Equal(results[0], r));
+        Assert.Equal(HttpStatusCode.OK, results[0].Item1);
+        Assert.Single(f.Sms.Sent);
+    }
+
+    [Fact]
+    public async Task SignupCodeGuessingIsThrottledPerPhone()
+    {
+        using var f = await NewFactoryAsync();
+        await AddInvitationAsync(f, "INV-ABC234");
+        var client = f.NewAppClient();
+        object Body(string code) => new { phone = Phone, mode = "signup", code, name = "Alice", consent = true };
+        for (var i = 0; i < 5; i++)
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/auth/code", Body("INV-ZZZZZ" + i))).StatusCode);
+
+        var r = await client.PostAsJsonAsync("/api/auth/code", Body("INV-ABC234"));
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, r.StatusCode);
+        Assert.Equal("Too many tries. Please wait and try again.", (await JsonOf(r)).GetProperty("error").GetString());
+        Assert.Empty(f.Sms.Sent);
+    }
+
+    [Fact]
+    public async Task SignupCodeGuessingIsThrottledPerClientIpAcrossPhones()
+    {
+        using var f = await NewFactoryAsync();
+        await AddInvitationAsync(f, "INV-ABC234");
+        var client = f.NewAppClient();
+        HttpRequestMessage Req(int i, string code) => new(HttpMethod.Post, "/api/auth/code")
+        {
+            Headers = { { "X-Forwarded-For", "203.0.113.9" } },
+            Content = JsonContent.Create(new { phone = $"555100{i:D4}", mode = "signup", code, name = "A", consent = true }),
+        };
+        for (var i = 0; i < 20; i++)
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(Req(i, "999999"))).StatusCode);
+
+        var r = await client.SendAsync(Req(99, "INV-ABC234"));
+
+        Assert.Equal(HttpStatusCode.TooManyRequests, r.StatusCode);
+        // A different client IP is unaffected.
+        var other = Req(98, "INV-ABC234");
+        other.Headers.Remove("X-Forwarded-For");
+        other.Headers.Add("X-Forwarded-For", "203.0.113.10");
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(other)).StatusCode);
+    }
+
+    [Fact]
+    public async Task ForwardedForIsRecordedAsTheClientIp()
+    {
+        using var f = await NewFactoryAsync();
+        await AddInvitationAsync(f, "INV-ABC234");
+        var client = f.NewAppClient();
+        var req = new HttpRequestMessage(HttpMethod.Post, "/api/auth/code")
+        {
+            Headers = { { "X-Forwarded-For", "203.0.113.9" } },
+            Content = JsonContent.Create(new { phone = Phone, mode = "signup", code = "INV-ABC234", name = "A", consent = true }),
+        };
+        (await client.SendAsync(req)).EnsureSuccessStatusCode();
+        var verifyReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/verify")
+        {
+            Headers = { { "X-Forwarded-For", "203.0.113.9" } },
+            Content = JsonContent.Create(new { phone = Phone, otp = f.LastCodeFor(Phone) }),
+        };
+        (await client.SendAsync(verifyReq)).EnsureSuccessStatusCode();
+
+        await f.WithDbAsync(async db =>
+        {
+            Assert.Equal("203.0.113.9", (await db.OtpChallenges.SingleAsync()).ClientIp);
+            Assert.Equal("203.0.113.9", (await db.ConsentRecords.SingleAsync()).ClientIp);
+        });
+    }
+
+    [Fact]
+    public async Task SignupChallengeForAnExistingUserSignsInWithoutJoiningOrConsent()
+    {
+        using var f = await NewFactoryAsync();
+        var inviter = await AddUserAsync(f, "+15550005555", "Inviter");
+        await AddUserAsync(f, Phone, "Victim");
+        await AddInvitationAsync(f, "INV-ABC234");
+        string join;
+        Guid caseId;
+        using (var scope = f.Services.CreateScope())
+        {
+            var created = await scope.ServiceProvider.GetRequiredService<CaseMembership>()
+                .CreateAsync(inviter, "Victim", "INV-ABC234", CancellationToken.None);
+            join = created.JoinCode;
+            caseId = created.Case.Id;
+        }
+        var attacker = f.NewAppClient();
+        (await attacker.PostAsJsonAsync("/api/auth/code",
+            new { phone = Phone, mode = "signup", code = join, name = "X", consent = true })).EnsureSuccessStatusCode();
+        var victim = f.NewAppClient();
+
+        var verify = await victim.PostAsJsonAsync("/api/auth/verify", new { phone = Phone, otp = f.LastCodeFor(Phone) });
+
+        Assert.Equal("/app/", (await JsonOf(verify)).GetProperty("next").GetString());
+        Assert.Equal(HttpStatusCode.OK, (await victim.GetAsync("/api/me")).StatusCode);
+        await f.WithDbAsync(async db =>
+        {
+            Assert.Equal(CaseStatus.Pending, (await db.Cases.FindAsync(caseId))!.Status);
+            Assert.Empty(db.ConsentRecords);
+        });
+    }
+
+    [Fact]
+    public async Task RemovingAnOperatorPhoneFromConfigRevokesTheClaimWithoutReLogin()
+    {
+        using var f = await NewFactoryAsync();
+        await AddUserAsync(f, PortalFactory.OperatorPhone, "Op");
+        var client = f.NewAppClient();
+        await f.SignInAsync(client, PortalFactory.OperatorPhone);
+        Assert.True((await JsonOf(await client.GetAsync("/api/me"))).GetProperty("isOperator").GetBoolean());
+
+        f.SetConfig("Admin:Phones", "");
+
+        Assert.False((await JsonOf(await client.GetAsync("/api/me"))).GetProperty("isOperator").GetBoolean());
+    }
+
+    [Fact]
+    public async Task SessionForADeletedUserIsRejected()
+    {
+        using var f = await NewFactoryAsync();
+        var user = await AddUserAsync(f, Phone, "Known");
+        var client = f.NewAppClient();
+        await f.SignInAsync(client, Phone);
+        await f.WithDbAsync(async db =>
+        {
+            db.Users.Remove(await db.Users.FindAsync(user.Id) ?? throw new InvalidOperationException());
+            await db.SaveChangesAsync();
+        });
+
+        Assert.Equal(HttpStatusCode.Unauthorized, (await client.GetAsync("/api/me")).StatusCode);
     }
 
     [Fact]

@@ -71,6 +71,14 @@ internal sealed class PortalFactory : WebApplicationFactory<Program>
         });
     }
 
+    /// <summary>Changes a configuration value while the app is running.</summary>
+    public void SetConfig(string key, string value)
+    {
+        var root = (IConfigurationRoot)Services.GetRequiredService<IConfiguration>();
+        foreach (var p in root.Providers.OfType<Microsoft.Extensions.Configuration.Memory.MemoryConfigurationProvider>())
+            p.Set(key, value);
+    }
+
     /// <summary>Creates the schema. Call once after construction.</summary>
     public async Task InitAsync()
     {

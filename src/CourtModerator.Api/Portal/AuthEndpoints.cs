@@ -18,6 +18,8 @@ public static class AuthEndpoints
 {
     public const string AppHeader = "X-Court-Moderator";
 
+    private const int MaxCodeFailuresPerIp = 20;
+
     private sealed record CodeRequest(string? Phone, string? Mode, string? Code, string? Name, bool? Consent);
     private sealed record VerifyRequest(string? Phone, string? Otp);
     private sealed record SignupData(string Name, string Code);
@@ -58,8 +60,26 @@ public static class AuthEndpoints
             if (body.Consent != true)
                 return Results.BadRequest(new { error = "Please agree to receive text messages to continue." });
             var code = (body.Code ?? string.Empty).Trim();
+
+            // Code guessing is throttled like the SMS JOIN path: failures per phone and per client IP.
+            var now = clock.GetUtcNow();
+            var failures = (await db.JoinAttempts.AsNoTracking()
+                    .Where(a => !a.Succeeded && (a.PhoneE164 == phone || (ip != null && a.ClientIp == ip)))
+                    .Select(a => new { a.PhoneE164, a.ClientIp, a.At }).ToListAsync(ct))
+                .Where(a => now - a.At < InboundFlow.JoinThrottleWindow).ToList();
+            if (failures.Count(a => a.PhoneE164 == phone) >= InboundFlow.JoinMaxFailures
+                || (ip != null && failures.Count(a => a.ClientIp == ip) >= MaxCodeFailuresPerIp))
+                return Results.Json(new { error = "Too many tries. Please wait and try again." },
+                    statusCode: StatusCodes.Status429TooManyRequests);
+
+            // Record the attempt as a failure first so concurrent guesses are counted; flip on success.
+            var attempt = new JoinAttempt { PhoneE164 = phone, At = now, Succeeded = false, ClientIp = ip };
+            db.JoinAttempts.Add(attempt);
+            await db.SaveChangesAsync(ct);
             if (!await IsUsableCodeAsync(code, db, membership, clock, ct))
                 return Results.BadRequest(new { error = "That code isn't valid." });
+            attempt.Succeeded = true;
+            await db.SaveChangesAsync(ct);
             code = NormalizeCode(code);
 
             var outcome = await otp.RequestAsync(phone, "signup",
@@ -70,10 +90,10 @@ public static class AuthEndpoints
         }
 
         // Sign-in: the response never reveals whether the number has an account.
+        // Throttled or not, known or not: identical answer (a throttled known phone simply gets no new text).
+        // Known gap: a known phone does a DB insert plus an SMS send, so its response time differs.
         var exists = await db.Users.AnyAsync(u => u.PhoneE164 == phone, ct);
-        if (exists
-            && await otp.RequestAsync(phone, "signin", null, ip, ct) == OtpRequestOutcome.Throttled)
-            return Throttled();
+        if (exists) await otp.RequestAsync(phone, "signin", null, ip, ct);
         return Results.Ok(new { message = "If this number has an account, we texted a code." });
     }
 
@@ -108,21 +128,22 @@ public static class AuthEndpoints
 
         var user = await db.Users.FirstOrDefaultAsync(u => u.PhoneE164 == phone, ct);
         var next = "/app/";
+        var existedBefore = user is not null;
 
-        if (challenge.Purpose == "signup")
+        // A signup challenge for a phone that already has an account (possibly requested by someone
+        // else) only signs in: no consent record and no case join come from stored signup data.
+        if (challenge.Purpose == "signup" && !existedBefore)
         {
             var data = JsonSerializer.Deserialize<SignupData>(challenge.SignupJson ?? "{}",
                 new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            if (data is null || string.IsNullOrWhiteSpace(data.Name)) return failed;
+            if (data is null || string.IsNullOrWhiteSpace(data.Name) || string.IsNullOrWhiteSpace(data.Code))
+                return failed;
 
-            if (user is null)
+            user = new User
             {
-                user = new User
-                {
-                    Id = Guid.NewGuid(), PhoneE164 = phone, DisplayName = data.Name, CreatedAt = clock.GetUtcNow(),
-                };
-                db.Users.Add(user);
-            }
+                Id = Guid.NewGuid(), PhoneE164 = phone, DisplayName = data.Name, CreatedAt = clock.GetUtcNow(),
+            };
+            db.Users.Add(user);
             db.ConsentRecords.Add(new ConsentRecord
             {
                 Id = Guid.NewGuid(),

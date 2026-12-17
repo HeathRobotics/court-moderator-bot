@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using CourtModerator.Api.Data;
+using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
@@ -32,6 +34,7 @@ public static class PortalAuth
                 options.Cookie.SameSite = SameSiteMode.Lax;
                 options.ExpireTimeSpan = TimeSpan.FromDays(7);
                 options.SlidingExpiration = true;
+                options.Events.OnValidatePrincipal = ValidateAsync;
                 options.Events.OnRedirectToLogin = ctx =>
                 {
                     ctx.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -47,6 +50,38 @@ public static class PortalAuth
         services.AddAuthorizationBuilder()
             .AddPolicy(OperatorPolicy, p => p.RequireAuthenticatedUser().RequireClaim(OperatorClaim, "true"));
         return services;
+    }
+
+    /// <summary>
+    /// Runs on every request: the user must still exist, and the operator claim is recomputed from the
+    /// current <c>Admin:Phones</c> so removing a phone revokes access without waiting for the cookie to expire.
+    /// </summary>
+    private static async Task ValidateAsync(CookieValidatePrincipalContext ctx)
+    {
+        var services = ctx.HttpContext.RequestServices;
+        var idText = ctx.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+        var user = Guid.TryParse(idText, out var id)
+            ? await services.GetRequiredService<AppDbContext>().Users.AsNoTracking()
+                .FirstOrDefaultAsync(u => u.Id == id, ctx.HttpContext.RequestAborted)
+            : null;
+        if (user is null)
+        {
+            ctx.RejectPrincipal();
+            await ctx.HttpContext.SignOutAsync(CookieAuthenticationDefaults.AuthenticationScheme);
+            return;
+        }
+
+        var isOperator = IsOperatorPhone(services.GetRequiredService<IConfiguration>(), user.PhoneE164);
+        if (ctx.Principal!.HasClaim(OperatorClaim, isOperator ? "true" : "false")) return;
+
+        var identity = new ClaimsIdentity(
+            [
+                new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
+                new Claim(OperatorClaim, isOperator ? "true" : "false"),
+            ],
+            CookieAuthenticationDefaults.AuthenticationScheme);
+        ctx.ReplacePrincipal(new ClaimsPrincipal(identity));
+        ctx.ShouldRenew = true;
     }
 
     public static Guid UserId(ClaimsPrincipal principal) =>
