@@ -26,7 +26,7 @@ public class PublicPagesTests
         Assert.Contains(
             "We do not sell or share your SMS opt-in data or personal information with third parties for marketing purposes",
             html);
-        Assert.Contains("court-moderator-bot", html);
+        Assert.Contains("HashRate LLC", html);
     }
 
     [Fact]
@@ -39,7 +39,7 @@ public class PublicPagesTests
         Assert.Contains("Message frequency varies", html);
         Assert.Contains("HELP", html);
         Assert.Contains("STOP", html);
-        Assert.Contains("court-moderator-bot", html);
+        Assert.Contains("HashRate LLC", html);
     }
 
     [Fact]
@@ -62,6 +62,27 @@ public class PublicPagesTests
         Assert.Contains("href=\"/signup\"", html);
         Assert.Contains("href=\"/privacy\"", html);
         Assert.Contains("href=\"/terms\"", html);
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("/signup")]
+    [InlineData("/privacy")]
+    [InlineData("/terms")]
+    public async Task EveryPageNamesTheOperatingCompany(string path)
+    {
+        var html = await GetHtmlAsync(path);
+
+        Assert.Contains("&copy; 2026 HashRate LLC", html);
+        Assert.DoesNotContain("court-moderator-bot", html);
+    }
+
+    [Fact]
+    public async Task ConsentNamesTheCompanySendingTheTexts()
+    {
+        var html = await GetHtmlAsync("/signup");
+
+        Assert.Contains("text messages from Court Moderator (HashRate LLC)", html);
     }
 
     [Fact]

@@ -9,7 +9,7 @@ public static class SmsCopy
     // ── Delivery receipts: every sender is told whether each relayed message arrived. ──
 
     /// <summary>Sent to the sender once the carrier confirms the relay reached the recipient.</summary>
-    public static string Delivered(string recipientName) => $"Delivered to {recipientName}.";
+    public static string Delivered(string recipientName) => $"The message was delivered to {recipientName}.";
 
     /// <summary>Sent to the sender when the relay failed, with a short, plain explanation.</summary>
     public static string NotDelivered(string recipientName, int? errorCode) =>
@@ -64,7 +64,7 @@ public static class SmsCopy
     /// instruction (A2P 10DLC); the wording matches the SMS program terms at /terms.
     /// </summary>
     public const string HelpMenu =
-        "Court Moderator: messages sent to this number are moderated and relayed to the other parent. " +
+        "Court Moderator by HashRate LLC: messages sent to this number are moderated and relayed to the other parent. " +
         "Help: portal.heathrobotics.io. Msg & data rates may apply. Reply STOP to opt out. " +
         "For your safety, block the other parent's personal number on your phone " +
         "and keep all contact on this number.";

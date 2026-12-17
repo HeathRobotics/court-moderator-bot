@@ -7,7 +7,7 @@ public sealed class DeliveryReceiptCopyTests
 {
     [Fact]
     public void DeliveredReceiptNamesTheRecipient()
-        => Assert.Equal("Delivered to Stephanie.", SmsCopy.Delivered("Stephanie"));
+        => Assert.Equal("The message was delivered to Stephanie.", SmsCopy.Delivered("Stephanie"));
 
     [Theory]
     [InlineData(30034, "this number is still being registered with phone carriers. Please try again later.")]
