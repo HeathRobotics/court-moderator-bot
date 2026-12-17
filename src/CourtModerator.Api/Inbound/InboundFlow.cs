@@ -110,6 +110,13 @@ public sealed class InboundFlow(
             return;
         }
 
+        // STOP from a phone we don't know: the carrier already handles the opt-out; never text back.
+        if (CommandParser.IsOptOut(text.Body ?? string.Empty))
+        {
+            await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct);
+            return;
+        }
+
         await ReplyToUnknownSenderAsync(text, ct);
     }
 

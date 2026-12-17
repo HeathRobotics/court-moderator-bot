@@ -1158,6 +1158,18 @@ public sealed class SmsWebhookTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task UnknownPhoneStopGetsNoReply()
+    {
+        await TextAsync(_factory.UnknownPhone, "STOP", "SM_unknown_stop");
+
+        Assert.Empty(_factory.Sms.Sent);
+        Assert.Empty(_factory.Queue.Jobs);
+        await using var db = CreateDbContext();
+        Assert.True(await db.ProcessedInboundSids.AnyAsync(p => p.Sid == "SM_unknown_stop" && p.CaseId == Guid.Empty));
+        Assert.Empty(await db.UnknownSenderReplies.ToListAsync());
+    }
+
+    [Fact]
     public async Task SingleCaseHelpHasNoMultiCaseSuffixAndIsOnTheFloor()
     {
         await FromAAsync("HELP", "SM_help_single");
