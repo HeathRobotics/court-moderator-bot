@@ -36,8 +36,16 @@ describe("api", () => {
   it("getRedirectsToSignInOn401", async () => {
     mockFetch(401, { error: "no" });
     const assign = vi.fn();
-    vi.stubGlobal("location", { assign });
+    vi.stubGlobal("location", { assign, pathname: "/app/cases/1" });
     await expect(apiGet("/api/me")).rejects.toMatchObject({ status: 401 });
     expect(assign).toHaveBeenCalledWith("/app/signin");
+  });
+
+  it("getDoesNotRedirectOn401WhenAlreadyOnSignIn", async () => {
+    mockFetch(401, { error: "no" });
+    const assign = vi.fn();
+    vi.stubGlobal("location", { assign, pathname: "/app/signin" });
+    await expect(apiGet("/api/me")).rejects.toMatchObject({ status: 401 });
+    expect(assign).not.toHaveBeenCalled();
   });
 });

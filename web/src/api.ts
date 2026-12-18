@@ -25,7 +25,9 @@ async function handle<T>(response: Response): Promise<T> {
 
 export async function apiGet<T>(path: string): Promise<T> {
   const response = await fetch(path, { credentials: "same-origin" });
-  if (response.status === 401) window.location.assign("/app/signin");
+  if (response.status === 401 && !window.location.pathname?.startsWith("/app/signin")) {
+    window.location.assign("/app/signin");
+  }
   return handle<T>(response);
 }
 

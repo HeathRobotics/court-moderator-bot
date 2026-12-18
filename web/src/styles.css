@@ -44,3 +44,26 @@ button, a.button { display: inline-block; text-decoration: none; font: 600 1rem 
 
 /* App shell */
 #root { min-height: 100vh; }
+
+/* Portal screens */
+button, a.button { min-height: 44px; }
+button:disabled { opacity: .5; cursor: default; }
+button.secondary { background: var(--card); color: var(--accent); border: 1px solid var(--accent); }
+button.linkish { background: none; color: var(--muted); text-decoration: underline; padding: .5rem; font-weight: 400; }
+nav { display: flex; gap: .75rem; align-items: center; flex-wrap: wrap; }
+nav a { display: inline-flex; align-items: center; min-height: 44px; }
+.who { color: var(--muted); font: .95rem system-ui, sans-serif; }
+.error { color: #8a1c1c; background: #fbeaea; border-radius: 6px; padding: .6rem .85rem; font: .95rem system-ui, sans-serif; }
+form input[type=text], form input[type=tel] { min-height: 44px; }
+.cases, .messages { list-style: none; padding: 0; margin: 1rem 0; }
+.cases li { margin: .5rem 0; }
+.case-link { display: flex; gap: .75rem; align-items: baseline; min-height: 44px; padding: .6rem .9rem; background: var(--card); border: 1px solid var(--line); border-radius: 8px; text-decoration: none; color: var(--ink); }
+.case-link .status { margin-left: auto; color: var(--muted); font: .85rem system-ui, sans-serif; text-transform: capitalize; }
+.bubble { font: .95rem/1.45 system-ui, sans-serif; background: #e9eef6; border-radius: 14px 14px 14px 4px; padding: .6rem .85rem; margin: .6rem 0; max-width: 85%; overflow-wrap: anywhere; }
+.bubble.out { background: var(--accent); color: var(--accent-ink); border-radius: 14px 14px 4px 14px; margin-left: auto; }
+.bubble.out .hint { color: #d6e4de; }
+.bubble-head { font-size: .8rem; opacity: .85; }
+.bubble-text { margin: .25rem 0; white-space: pre-wrap; }
+.bubble .status { margin: .25rem 0 0; }
+.delivered { border-top: 1px solid rgba(255,255,255,.35); margin-top: .4rem; padding-top: .3rem; }
+@media (max-width: 360px) { main { padding: 1.25rem .75rem; } .bubble { max-width: 95%; } }
