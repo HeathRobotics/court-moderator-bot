@@ -81,6 +81,16 @@ public class PublicPagesTests
     }
 
     [Fact]
+    public async Task SignupOffersResendBackAndGuardsTheRedirect()
+    {
+        var html = await GetHtmlAsync("/signup");
+
+        Assert.Contains("Resend code", html);
+        Assert.Contains("Use a different number", html);
+        Assert.Contains(@"/^\/app\/(?![\/\\])/", html);
+    }
+
+    [Fact]
     public async Task HomePageLinksEveryPublicPage()
     {
         var html = await GetHtmlAsync("/");

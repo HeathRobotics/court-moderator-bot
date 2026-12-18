@@ -40,9 +40,13 @@
 </form>
 
 <form id="verify" class="card" novalidate hidden>
+  <p id="sent" class="hint"></p>
   <label for="otp">Enter the code we texted you</label>
   <input id="otp" name="otp" type="text" autocomplete="one-time-code" inputmode="numeric" maxlength="6" required>
   <button type="submit">Confirm</button>
+  <button type="button" id="resend">Resend code</button>
+  <button type="button" id="back">Use a different number</button>
+  <p id="resent" class="hint" role="status"></p>
 </form>
 
 <p>Already signed up? <a href="/app/signin">Sign in</a></p>
@@ -69,8 +73,21 @@
     var signup = document.getElementById("signup");
     var verify = document.getElementById("verify");
     var error = document.getElementById("error");
+    var resent = document.getElementById("resent");
+    var resend = document.getElementById("resend");
+    var generic = "Something went wrong. Please try again.";
 
-    function fail(message) { error.textContent = message; error.hidden = false; }
+    function fail(message) { error.textContent = message; error.hidden = false; error.tabIndex = -1; error.focus(); }
+
+    function formatPhone(raw) {
+      var d = raw.replace(/\D/g, "");
+      if (d.length === 11 && d.charAt(0) === "1") { d = d.slice(1); }
+      return d.length === 10 ? "(" + d.slice(0, 3) + ") " + d.slice(3, 6) + "-" + d.slice(6) : raw.trim();
+    }
+
+    function safeNext(next) {
+      return typeof next === "string" && (next === "/app/" || /^\/app\/(?![\/\\])/.test(next)) ? next : "/app/";
+    }
 
     function post(url, body) {
       return fetch(url, {
@@ -80,23 +97,32 @@
         body: JSON.stringify(body)
       }).then(function (response) {
         return response.json().catch(function () { return {}; }).then(function (data) {
-          return { ok: response.ok, data: data };
+          return { ok: response.ok, data: (data && typeof data === "object") ? data : {} };
         });
       });
     }
 
-    function send(form, url, body, onOk) {
-      var button = form.querySelector("button");
+    function send(button, url, body, onOk) {
       error.hidden = true;
       button.disabled = true;
       post(url, body).then(function (result) {
         if (result.ok) { onOk(result.data); return; }
-        fail(result.data.error || "Something went wrong. Please try again.");
+        fail(typeof result.data.error === "string" && result.data.error ? result.data.error : generic);
         button.disabled = false;
-      }, function () {
-        fail("We could not reach the server. Please try again.");
+      }).catch(function () {
+        fail(generic);
         button.disabled = false;
       });
+    }
+
+    function codePayload() {
+      return {
+        phone: signup.phone.value.trim(),
+        mode: "signup",
+        code: signup.code.value.trim(),
+        name: signup.name.value.trim(),
+        consent: true
+      };
     }
 
     signup.addEventListener("submit", function (event) {
@@ -107,26 +133,41 @@
       if (!signup.consent.checked) {
         fail("Please agree to receive text messages to continue."); return;
       }
-      send(signup, "/api/auth/code", {
-        phone: signup.phone.value.trim(),
-        mode: "signup",
-        code: signup.code.value.trim(),
-        name: signup.name.value.trim(),
-        consent: true
-      }, function () {
+      var button = signup.querySelector("button");
+      send(button, "/api/auth/code", codePayload(), function () {
+        document.getElementById("sent").textContent = "We texted a code to " + formatPhone(signup.phone.value) + ".";
+        resent.textContent = "";
         signup.hidden = true;
         verify.hidden = false;
         verify.otp.focus();
       });
     });
 
+    resend.addEventListener("click", function () {
+      resent.textContent = "";
+      send(resend, "/api/auth/code", codePayload(), function (data) {
+        resent.textContent = typeof data.message === "string" && data.message ? data.message : "We sent a new code.";
+        resend.disabled = false;
+        verify.otp.focus();
+      });
+    });
+
+    document.getElementById("back").addEventListener("click", function () {
+      error.hidden = true;
+      verify.hidden = true;
+      verify.otp.value = "";
+      signup.hidden = false;
+      signup.querySelector("button").disabled = false;
+      signup.phone.focus();
+    });
+
     verify.addEventListener("submit", function (event) {
       event.preventDefault();
       if (!verify.otp.value.trim()) { fail("Please enter the code we texted you."); return; }
-      send(verify, "/api/auth/verify", {
+      send(verify.querySelector("button[type=submit]"), "/api/auth/verify", {
         phone: signup.phone.value.trim(),
         otp: verify.otp.value.trim()
-      }, function (data) { location.href = data.next; });
+      }, function (data) { location.href = safeNext(data.next); });
     });
   })();
 </script>
