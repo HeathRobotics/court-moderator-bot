@@ -69,7 +69,7 @@ internal sealed class PortalFactory : WebApplicationFactory<Program>
                 services.Remove(d);
             services.AddSingleton<CourtModerator.Api.Sms.ISmsSender>(Sms);
 
-            foreach (var d in services.Where(d => d.ImplementationType == typeof(CourtModerator.Api.Worker.ModerationWorker)).ToList())
+            foreach (var d in services.Where(d => (d.ImplementationType == typeof(CourtModerator.Api.Worker.ModerationWorker) || d.ImplementationType == typeof(CourtModerator.Api.Facts.FactWorker))).ToList())
                 services.Remove(d);
         });
     }

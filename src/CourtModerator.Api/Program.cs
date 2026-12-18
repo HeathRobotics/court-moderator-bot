@@ -58,6 +58,7 @@ builder.Services.AddScoped<CourtModerator.Api.Auth.OtpService>();
 builder.Services.AddScoped<DecisionApplier>();
 builder.Services.AddScoped<CourtModerator.Api.Facts.FactExtractor>();
 builder.Services.AddHostedService<ModerationWorker>();
+builder.Services.AddHostedService<CourtModerator.Api.Facts.FactWorker>();
 
 // Behind the Container Apps ingress, which appends the real client address as the right-most
 // X-Forwarded-For value: trust exactly one hop so per-IP limits and consent IPs are the client's.

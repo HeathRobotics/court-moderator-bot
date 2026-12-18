@@ -150,7 +150,7 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
             services.AddSingleton<IRelayQueue>(Queue);
 
             // No background worker in webhook tests: jobs are only captured, never moderated.
-            var workers = services.Where(d => d.ImplementationType == typeof(CourtModerator.Api.Worker.ModerationWorker)).ToList();
+            var workers = services.Where(d => (d.ImplementationType == typeof(CourtModerator.Api.Worker.ModerationWorker) || d.ImplementationType == typeof(CourtModerator.Api.Facts.FactWorker))).ToList();
             foreach (var d in workers) services.Remove(d);
 
             var smsDescriptors = services.Where(d => d.ServiceType == typeof(CourtModerator.Api.Sms.ISmsSender)).ToList();
