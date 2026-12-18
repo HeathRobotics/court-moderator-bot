@@ -61,6 +61,9 @@ public sealed class DecisionApplier
         _rephraseHandler = rephraseHandler;
     }
 
+    /// <summary>True when the container supplied an auto-answerer (guards against a silently dropped registration).</summary>
+    internal bool HasAutoAnswerer => _autoAnswerer is not null;
+
     /// <summary>
     /// Entry point for queued jobs: a job carrying a rephrase reply is routed to the
     /// <see cref="RephraseHandler"/>; any other job is moderated normally.

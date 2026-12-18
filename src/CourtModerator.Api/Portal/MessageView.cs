@@ -4,7 +4,8 @@ using CourtModerator.Api.Worker;
 namespace CourtModerator.Api.Portal;
 
 public sealed record MessageDto(
-    Guid Id, string Direction, DateTimeOffset At, string Text, string? DeliveredText, bool AiVersion, string Status);
+    Guid Id, string Direction, DateTimeOffset At, string Text, string? DeliveredText, bool AiVersion, string Status,
+    string? AutoAnswer = null);
 
 /// <summary>What one parent may see of a message: their own in full, the other parent's only once delivered.</summary>
 public static class MessageView
@@ -14,6 +15,9 @@ public static class MessageView
     {
         if (m.FromPartyId == viewerPartyId)
         {
+            if (m.DeliveryState == DeliveryState.AutoAnswered)
+                return new MessageDto(m.Id, "sent", m.CreatedAt, m.OriginalText, null, false, AutoAnsweredStatus, m.AutoAnswerText);
+
             // Only a relayed message has a delivered version; a held rewrite was never sent.
             var relayed = m.DeliveryState is DeliveryState.Delivered or DeliveryState.Undelivered;
             var delivered = relayed && m.FinalText is { } f && f != m.OriginalText ? f : null;
@@ -22,6 +26,11 @@ public static class MessageView
         }
 
         // The other parent's text: only what actually reached (or was handed toward) this parent's phone.
+        if (m.DeliveryState == DeliveryState.AutoAnswered)
+            return m.FinalText is null
+                ? null
+                : new MessageDto(m.Id, "received", m.CreatedAt, m.FinalText, null, false, AutoAnsweredStatus, m.AutoAnswerText);
+
         var status = m.DeliveryState switch
         {
             DeliveryState.Delivered => "Delivered",
@@ -32,6 +41,8 @@ public static class MessageView
             ? null
             : new MessageDto(m.Id, "received", m.CreatedAt, m.FinalText, null, false, status);
     }
+
+    private const string AutoAnsweredStatus = "Answered automatically";
 
     private static string SentStatus(Message m) => m.DeliveryState switch
     {
