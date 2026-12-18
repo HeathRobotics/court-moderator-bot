@@ -67,3 +67,4 @@ form input[type=text], form input[type=tel] { min-height: 44px; }
 .bubble .status { margin: .25rem 0 0; }
 .delivered { border-top: 1px solid rgba(255,255,255,.35); margin-top: .4rem; padding-top: .3rem; }
 @media (max-width: 360px) { main { padding: 1.25rem .75rem; } .bubble { max-width: 95%; } }
+.status-cap { text-transform: capitalize; }

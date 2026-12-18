@@ -36,6 +36,6 @@ describe("CaseView", () => {
   it("shows error alert", async () => {
     mockApi([["GET", /.*/, 404, { error: "Not found" }]]);
     setup();
-    expect((await screen.findByRole("alert")).textContent).toBe("Not found");
+    expect((await screen.findByRole("alert")).textContent).toBe("We couldn't find that case.");
   });
 });

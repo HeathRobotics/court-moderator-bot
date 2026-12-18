@@ -152,7 +152,7 @@ public class PublicPagesTests
         try
         {
             var client = new WebApplicationFactory<Program>()
-                .WithWebHostBuilder(b => b.UseSetting(WebHostDefaults.WebRootKey, root))
+                .WithWebHostBuilder(b => b.UseEnvironment("Testing").UseSetting(WebHostDefaults.WebRootKey, root))
                 .CreateClient();
 
             foreach (var path in new[] { "/app", "/app/", "/app/signin", "/app/cases/42", "/app/admin/invitations" })

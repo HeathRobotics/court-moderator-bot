@@ -4,6 +4,9 @@ WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
+# the consent drift test reads the C# constant at the same relative path
+COPY src/CourtModerator.Api/Auth/ConsentText.cs /src/CourtModerator.Api/Auth/ConsentText.cs
+RUN npm test
 # vite.config.ts writes to ../src/CourtModerator.Api/wwwroot/app, i.e. /src/... here
 RUN npm run build
 

@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useSearchParams } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONSENT_WEB } from "../consent";
 import { Me, Shell } from "../Shell";
@@ -8,6 +8,11 @@ import { mockApi } from "../testUtils";
 import { Cases } from "./Cases";
 
 afterEach(() => vi.unstubAllGlobals());
+
+function NewMarker() {
+  const [p] = useSearchParams();
+  return <p>new case {p.get("invite")}</p>;
+}
 
 const me = (o: Partial<Me> = {}): Me => ({ name: "Pat", phone: "+12075550100", isOperator: false, textsPaused: false, ...o });
 const c = (id: string, other: string) => ({ id, shortId: id.toUpperCase(), status: "active", otherName: other, role: "Inviter" });
@@ -19,7 +24,7 @@ function setup(url = "/") {
         <Route element={<Shell />}>
           <Route path="/" element={<Cases />} />
           <Route path="/cases/:id" element={<p>case view</p>} />
-          <Route path="/new" element={<p>new case</p>} />
+          <Route path="/new" element={<NewMarker />} />
         </Route>
       </Routes>
     </MemoryRouter>,
@@ -42,12 +47,23 @@ describe("Cases", () => {
     expect(screen.getByText("#B2")).toBeTruthy();
   });
 
-  it("empty state offers new case when invite present", async () => {
+  it("empty state without invite", async () => {
     mockApi([["GET", "/api/me", 200, me({ isOperator: true })], ["GET", "/api/cases", 200, []]]);
-    setup("/?invite=ABC");
+    setup();
     expect(await screen.findByText(/You don't have a case yet/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Start a case" }).getAttribute("href")).toBe("/new?invite=ABC");
     expect(screen.getByRole("link", { name: "Invitations" })).toBeTruthy();
+  });
+
+  it("invite link goes to new case even with one case", async () => {
+    mockApi([["GET", "/api/me", 200, me()], ["GET", "/api/cases", 200, [c("a1", "Sam")]]]);
+    setup("/?invite=ABC");
+    expect(await screen.findByText("new case ABC")).toBeTruthy();
+  });
+
+  it("invite link goes to new case even with two cases", async () => {
+    mockApi([["GET", "/api/me", 200, me()], ["GET", "/api/cases", 200, [c("a1", "Sam"), c("b2", "Alex")]]]);
+    setup("/?invite=ABC");
+    expect(await screen.findByText("new case ABC")).toBeTruthy();
   });
 
   it("join form needs consent then joins", async () => {

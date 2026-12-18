@@ -15,13 +15,17 @@ export function Cases() {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (invite) {
+      navigate(`/new?invite=${encodeURIComponent(invite)}`, { replace: true });
+      return;
+    }
     apiGet<CaseSummary[]>("/api/cases")
       .then((list) => {
         if (list.length === 1) navigate(`/cases/${list[0].id}`, { replace: true });
         else setCases(list);
       })
       .catch((e: Error) => setError(e.message));
-  }, [navigate]);
+  }, [navigate, invite]);
 
   return (
     <main>
@@ -34,12 +38,7 @@ export function Cases() {
       )}
       {error && <p role="alert" className="error">{error}</p>}
       {!error && !cases && <p role="status">Loading…</p>}
-      {cases && cases.length === 0 && (
-        <p>
-          You don't have a case yet.
-          {invite && <> <Link className="button" to={`/new?invite=${encodeURIComponent(invite)}`}>Start a case</Link></>}
-        </p>
-      )}
+      {cases && cases.length === 0 && <p>You don't have a case yet.</p>}
       {cases && cases.length > 0 && (
         <ul className="cases">
           {cases.map((c) => (
@@ -82,7 +81,7 @@ function JoinForm() {
       {error && <p role="alert" className="error">{error}</p>}
       <label htmlFor="joinCode">6-digit join code</label>
       <input id="joinCode" type="text" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} value={joinCode}
-        onChange={(e) => setJoinCode(e.target.value)} required />
+        onChange={(e) => setJoinCode(e.target.value.replace(/\D/g, ""))} required />
       <div className="consent">
         <input id="joinConsent" type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
         <label htmlFor="joinConsent">{CONSENT_WEB}</label>

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
-import { useParams } from "react-router-dom";
-import { apiGet, apiPost } from "../api";
+import { Link, useParams } from "react-router-dom";
+import { ApiError, apiGet, apiPost } from "../api";
 import { MessageList, PortalMessage } from "../components/MessageList";
 
 interface CaseDetail { id: string; shortId: string; status: string; otherName: string; joinCode?: string }
@@ -16,7 +16,7 @@ export function CaseView() {
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
-    setError(null);
+    setError(null); setBusy(true);
     try {
       const [d, p] = await Promise.all([
         apiGet<CaseDetail>(`/api/cases/${id}`),
@@ -24,11 +24,11 @@ export function CaseView() {
       ]);
       setDetail(d); setJoinCode(d.joinCode); setMessages(p.messages); setEarlier(p.earlier);
     } catch (e) {
-      setError((e as Error).message);
-    }
+      setError((e as ApiError).status === 404 ? "We couldn't find that case." : (e as Error).message);
+    } finally { setBusy(false); }
   }, [id]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { setDetail(null); setMessages(null); load(); }, [load]);
 
   async function loadEarlier() {
     if (!messages?.length) return;
@@ -51,6 +51,7 @@ export function CaseView() {
     return (
       <main>
         {error ? <p role="alert" className="error">{error}</p> : <p role="status">Loading…</p>}
+        {error && <p><Link to="/">Back to your cases</Link></p>}
       </main>
     );
   }
@@ -58,7 +59,7 @@ export function CaseView() {
   return (
     <main>
       <h1>{detail.otherName} <span className="hint">#{detail.shortId}</span></h1>
-      <p className="meta">{detail.status}</p>
+      <p className="meta status-cap">{detail.status}</p>
       {error && <p role="alert" className="error">{error}</p>}
       {detail.status.toLowerCase() === "pending" && (
         <div className="card">
