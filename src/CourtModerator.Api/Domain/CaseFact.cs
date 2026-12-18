@@ -11,6 +11,11 @@ public class CaseFact
     public Guid SubjectPartyId { get; set; }
     /// <summary>statement, agreement or claim.</summary>
     public string Kind { get; set; } = "statement";
+    /// <summary>
+    /// For an agreement: the earlier Delivered message from the other parent whose proposal this
+    /// accepts, verified by the server. Null for an unverified (legacy) agreement and other kinds.
+    /// </summary>
+    public Guid? AcceptedMessageId { get; set; }
     public DateOnly? From { get; set; }
     public DateOnly? To { get; set; }
     /// <summary>e.g. "weekly:Tue,Thu", or null.</summary>

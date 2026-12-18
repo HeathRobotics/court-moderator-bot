@@ -29,12 +29,19 @@ public class Message
 
     /// <summary>When fact extraction finished for this message; null until then.</summary>
     public DateTimeOffset? FactsExtractedAt { get; set; }
-    /// <summary>Extraction attempts so far (capped; a failure counts as done for readiness).</summary>
+    /// <summary>
+    /// Extraction attempts that failed so far. At FactWorker.MaxAttempts the message is given up:
+    /// FactsExtractedAt is set (readiness moves on) but the message is a hole in the record.
+    /// </summary>
     public int FactsAttempts { get; set; }
+    /// <summary>Earliest time the next extraction attempt may run after a failure (backoff); null when due now.</summary>
+    public DateTimeOffset? FactsNextAttemptAt { get; set; }
     /// <summary>The answer texted back to the asker instead of relaying, when auto-answered.</summary>
     public string? AutoAnswerText { get; set; }
     /// <summary>JSON array of the CaseFact ids the auto-answer cited.</summary>
     public string? AutoAnswerFactIds { get; set; }
+    /// <summary>Where the auto-answer came from, as shown with it, e.g. "(from Stephanie's message on Dec 10)".</summary>
+    public string? AutoAnswerSource { get; set; }
 
     public Case? Case { get; set; }
     public Party? FromParty { get; set; }

@@ -119,7 +119,7 @@ A clean, purely factual question to the other parent (work schedule, custody sch
 - **Switch:** `AutoAnswers__Enabled` (set to `true` in `infra/main.bicep`). Turn it off without a deploy:
 
   ```bash
-  az containerapp update -g rg-court-moderator -n <app-name> --set-env-vars AutoAnswers__Enabled=false
+  az containerapp update -g rg-court-moderator -n ca-courtmod-api --set-env-vars AutoAnswers__Enabled=false
   ```
 
   Set it back to `true` the same way. Note that the next Bicep deploy resets it to the value in `main.bicep`.

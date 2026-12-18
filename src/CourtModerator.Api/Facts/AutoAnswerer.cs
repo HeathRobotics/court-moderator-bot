@@ -24,6 +24,8 @@ public sealed class AutoAnswerer
         "Record whether the listed facts clearly answer the question, the one-sentence answer, and the ids of the facts it relies on.";
     internal const int MaxCandidates = 10;
     internal const int MaxTokens = 512;
+    /// <summary>With no date asked, a payment claim older than this (by date and by statement) is too old to answer.</summary>
+    internal const int RecentClaimDays = 31;
 
     internal const string RecordAnswerSchemaJson = """
         {
@@ -75,32 +77,48 @@ public sealed class AutoAnswerer
         // A party's work schedule comes only from that party; custody and support facts may be about either parent.
         var subjects = q.Topic == FactTopics.WorkSchedule ? new[] { other.Id } : new[] { other.Id, asker.Id };
 
+        var @case = await _db.Cases.AsNoTracking().SingleAsync(c => c.Id == question.CaseId, ct);
+        var zone = FactExtractor.ResolveZone(@case.TimeZone);
+        var askedOn = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(question.CreatedAt, zone).DateTime);
+
         // SQLite cannot compare DateOnly/DateTimeOffset reliably, so coverage and ordering run in memory.
         var facts = await _db.CaseFacts.AsNoTracking()
             .Where(f => f.CaseId == question.CaseId && f.Topic == q.Topic && subjects.Contains(f.SubjectPartyId)
                         && (f.State == FactStates.Current || f.State == FactStates.Unsettled))
             .ToListAsync(ct);
-        facts = facts.Where(f => period is not { } p || Covers(f, p.Start, p.End)).ToList();
+        facts = facts.Where(f => period is { } p ? Covers(f, p.Start, p.End) : AppliesNow(f, askedOn, zone)).ToList();
         if (facts.Count == 0)
             return null;
 
         var sourceIds = facts.Select(f => f.SourceMessageId).Distinct().ToList();
-        var deliveredSources = (await _db.Messages.AsNoTracking()
+        var sourceSenders = (await _db.Messages.AsNoTracking()
                 .Where(m => sourceIds.Contains(m.Id) && m.CaseId == question.CaseId && m.DeliveryState == DeliveryState.Delivered)
-                .Select(m => m.Id)
+                .Select(m => new { m.Id, m.FromPartyId })
                 .ToListAsync(ct))
-            .ToHashSet();
+            .ToDictionary(m => m.Id, m => m.FromPartyId);
 
-        var candidates = facts
-            .Where(f => f.State == FactStates.Current && deliveredSources.Contains(f.SourceMessageId))
+        var covering = facts
+            .Where(f => f.State == FactStates.Current && sourceSenders.ContainsKey(f.SourceMessageId))
             .OrderBy(f => Specificity(f, period))
             .ThenByDescending(f => f.SourceSentAt)
             .ThenBy(f => f.Id)
-            .Take(MaxCandidates)
             .ToList();
-        if (candidates.Count == 0)
+        if (covering.Count == 0)
             return null;
 
+        // The two parents' statements are never weighed against each other: what each one said about
+        // the period asked stays current (neither can supersede the other), so "newest wins" would
+        // quietly side with whoever spoke last. Unless every covering fact is an agreement, facts from
+        // both parents' messages mean a possible dispute: relay.
+        if (covering.Select(f => sourceSenders[f.SourceMessageId]).Distinct().Count() > 1
+            && !covering.All(f => f.Kind == FactKinds.Agreement))
+        {
+            _logger.LogInformation("Question {MessageId} not auto-answered: covering {Topic} facts come from both parents.",
+                question.Id, q.Topic);
+            return null;
+        }
+
+        var candidates = covering.Take(MaxCandidates).ToList();
         var winner = candidates[0];
         // An unsettled fact keeps its original SourceSentAt (nothing records when it was unsettled),
         // so block whenever a covering unsettled fact would rank at or ahead of the winner. Unsettled
@@ -112,8 +130,15 @@ public sealed class AutoAnswerer
             return null;
         }
 
-        var @case = await _db.Cases.AsNoTracking().SingleAsync(c => c.Id == question.CaseId, ct);
-        var userText = BuildUserText(@case, question, asker, other, q, period, candidates);
+        // A message given up by extraction after the winning fact may have changed it: a hole.
+        if (await FactRecord.GivenUpBetweenAsync(_db, question.CaseId, winner.SourceSentAt, question.CreatedAt, ct))
+        {
+            _logger.LogInformation("Question {MessageId} not auto-answered: a newer message could not be read for facts.",
+                question.Id);
+            return null;
+        }
+
+        var userText = BuildUserText(@case, question, asker, other, q, period, candidates, sourceSenders);
 
         string json;
         try
@@ -148,6 +173,16 @@ public sealed class AutoAnswerer
             cited.Add(fact);
         }
 
+        // What the asker's own message says about the other parent answers only when it is an agreement
+        // the server verified (it accepts a proposal the other parent actually sent).
+        if (cited.Any(f => f.SubjectPartyId == other.Id && sourceSenders[f.SourceMessageId] == asker.Id
+                           && !(f.Kind == FactKinds.Agreement && f.AcceptedMessageId is not null)))
+        {
+            _logger.LogInformation("Answer for question {MessageId} cites the asker's own unverified word about the other parent; relaying instead.",
+                question.Id);
+            return null;
+        }
+
         var text = FactExtractor.OneLine(answer).Trim();
         // A payment someone says they made is only ever reported as what they said: the answer must
         // start with "<claimant> said", and all cited claims must come from that one parent.
@@ -163,9 +198,19 @@ public sealed class AutoAnswerer
             _logger.LogInformation("Answer for question {MessageId} cites the asker's own claim; relaying instead.", question.Id);
             return null;
         }
-        if (claimants.Count == 1)
+        // Support and alimony facts that are not agreements are also only reported as what was said.
+        var attributed = cited
+            .Where(f => f.Kind == FactKinds.Claim
+                        || (f.Kind != FactKinds.Agreement && f.Topic is FactTopics.ChildSupport or FactTopics.Alimony))
+            .Select(f => f.SubjectPartyId).Distinct().ToList();
+        if (attributed.Count > 1)
         {
-            var claimant = other;
+            _logger.LogWarning("Answer for question {MessageId} cites support statements about both parents; relaying instead.", question.Id);
+            return null;
+        }
+        if (attributed.Count == 1)
+        {
+            var claimant = attributed[0] == asker.Id ? asker : other;
             var prefix = FactExtractor.OneLine(claimant.DisplayName).Trim() + " said";
             if (!text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
                 || (text.Length > prefix.Length && char.IsLetterOrDigit(text[prefix.Length])))
@@ -181,6 +226,26 @@ public sealed class AutoAnswerer
 
     /// <summary>A non-recurring fact without an end date is a single day (To = From); only a recurring fact is open-ended.</summary>
     private static DateOnly? EffectiveTo(CaseFact f) => f.Recurrence is null && f.To is null ? f.From : f.To;
+
+    /// <summary>
+    /// With no date asked: a payment claim only when recent (its date and when it was said within
+    /// <see cref="RecentClaimDays"/>); any other fact only when undated, an open-ended or still
+    /// running pattern, or a one-off covering the question's local send date.
+    /// </summary>
+    internal static bool AppliesNow(CaseFact f, DateOnly askedOn, TimeZoneInfo zone)
+    {
+        if (f.Kind == FactKinds.Claim)
+        {
+            var since = askedOn.AddDays(-RecentClaimDays);
+            var said = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(f.SourceSentAt, zone).DateTime);
+            return said >= since && (EffectiveTo(f) ?? said) >= since;
+        }
+        if (f.From is not { } from)
+            return true;
+        if (f.Recurrence is not null)
+            return f.To is not { } to || to >= askedOn;
+        return from <= askedOn && EffectiveTo(f) >= askedOn;
+    }
 
     private static bool IsSingleDate(CaseFact f) => f.Recurrence is null && f.From is { } from && EffectiveTo(f) == from;
 
@@ -240,7 +305,7 @@ public sealed class AutoAnswerer
     }
 
     private static string BuildUserText(Case @case, Message question, Party asker, Party other, FactQuestion q,
-        (DateOnly Start, DateOnly End)? period, List<CaseFact> candidates)
+        (DateOnly Start, DateOnly End)? period, List<CaseFact> candidates, Dictionary<Guid, Guid> sourceSenders)
     {
         var zone = FactExtractor.ResolveZone(@case.TimeZone);
         static string Clean(string s) => FactExtractor.NeutralizeFence(FactExtractor.OneLine(s));
@@ -268,14 +333,14 @@ public sealed class AutoAnswerer
         sb.AppendLine();
 
         sb.AppendLine("Candidate facts in order of precedence (when facts conflict, the FIRST listed takes precedence):");
-        sb.AppendLine("id | subject | kind | from–to | recurrence | time_range | amount | details | stated on");
+        sb.AppendLine("id | subject | kind | from–to | recurrence | time_range | amount | details | stated by | stated on");
         foreach (var f in candidates)
         {
             var amount = f.Amount is { } a ? $"{a.ToString(CultureInfo.InvariantCulture)} {Clean(f.Currency ?? "")}" : "-";
             var stated = TimeZoneInfo.ConvertTime(f.SourceSentAt, zone).ToString("ddd yyyy-MM-dd", CultureInfo.InvariantCulture);
             sb.AppendLine($"{f.Id} | {Name(f.SubjectPartyId)} | {f.Kind} | {Date(f.From)}–{ToDate(f)} | " +
                           $"{f.Recurrence ?? "-"} | {f.TimeRange ?? "-"} | {amount} | " +
-                          $"{Clean(f.Details)} | {stated}");
+                          $"{Clean(f.Details)} | {Name(sourceSenders[f.SourceMessageId])} | {stated}");
         }
         sb.AppendLine();
 

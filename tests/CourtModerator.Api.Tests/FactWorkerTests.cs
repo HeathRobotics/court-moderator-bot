@@ -111,27 +111,69 @@ public sealed class FactWorkerTests : IDisposable
         Assert.All(new[] { early, mid, late }, id => Assert.NotNull(Load(id).FactsExtractedAt));
     }
 
+    private sealed class MutableTime(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
     [Fact]
-    public async Task FailureRetriesThenGivesUp()
+    public async Task FailureBacksOffThenGivesUpAfterSixAttempts()
     {
         var first = Add("first", 10);
         var second = Add("second", 20);
+        var time = new MutableTime(Now);
+        var worker = new FactWorker(_services.GetRequiredService<IServiceScopeFactory>(), time, NullLogger<FactWorker>.Instance);
+        Assert.Equal(6, FactWorker.MaxAttempts);
 
-        // No canned response queued: the fake throws.
-        Assert.Equal(0, await _worker.RunOnceAsync(default));
-        Assert.Equal(1, Load(first).FactsAttempts);
-        Assert.Null(Load(first).FactsExtractedAt);
-        await _worker.RunOnceAsync(default);
-        Assert.Equal(2, Load(first).FactsAttempts);
-        await _worker.RunOnceAsync(default);
-        Assert.Equal(3, Load(first).FactsAttempts);
-        Assert.NotNull(Load(first).FactsExtractedAt);
+        // No canned response queued: the fake throws. Waits after each failure: 1 min, 5 min, 30 min, 1 h, 2 h.
+        var waits = new[] { TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(30), TimeSpan.FromHours(1), TimeSpan.FromHours(2) };
+        for (var attempt = 1; attempt <= 5; attempt++)
+        {
+            Assert.Equal(0, await worker.RunOnceAsync(default));
+            Assert.Equal(attempt, Load(first).FactsAttempts);
+            Assert.Null(Load(first).FactsExtractedAt);
+            Assert.Equal(time.Now + waits[attempt - 1], Load(first).FactsNextAttemptAt);
+
+            // Not due yet: neither the failed message nor the later one is tried.
+            var calls = _invoker.Calls.Count;
+            time.Now += waits[attempt - 1] - TimeSpan.FromSeconds(1);
+            Assert.Equal(0, await worker.RunOnceAsync(default));
+            Assert.Equal(calls, _invoker.Calls.Count);
+            Assert.Equal(attempt, Load(first).FactsAttempts);
+            time.Now += TimeSpan.FromSeconds(1);
+        }
+
+        Assert.Equal(0, await worker.RunOnceAsync(default));
+        Assert.Equal(6, Load(first).FactsAttempts);
+        Assert.NotNull(Load(first).FactsExtractedAt); // given up: a hole the answerer checks for
         Assert.Null(Load(second).FactsExtractedAt);
 
         _invoker.Enqueue("record_facts", Empty);
-        Assert.Equal(1, await _worker.RunOnceAsync(default));
+        Assert.Equal(1, await worker.RunOnceAsync(default));
         Assert.NotNull(Load(second).FactsExtractedAt);
         Assert.Equal(0, Load(second).FactsAttempts);
+    }
+
+    [Fact]
+    public async Task MessageDeliveredLaterIsPickedUp()
+    {
+        var id = Add("late delivery", 10, DeliveryState.Undelivered);
+        Assert.Equal(0, await _worker.RunOnceAsync(default));
+        Assert.Empty(_invoker.Calls);
+        Assert.Null(Load(id).FactsExtractedAt);
+
+        using (var scope = _services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+            db.Messages.Single(m => m.Id == id).DeliveryState = DeliveryState.Delivered;
+            db.SaveChanges();
+        }
+        Assert.False(await Ready(T0.AddMinutes(20)));
+        _invoker.Enqueue("record_facts", Empty);
+
+        Assert.Equal(1, await _worker.RunOnceAsync(default));
+        Assert.NotNull(Load(id).FactsExtractedAt);
     }
 
     [Fact]
@@ -139,8 +181,10 @@ public sealed class FactWorkerTests : IDisposable
     {
         var first = Add("first", 10);
         var second = Add("second", 20);
+        var time = new MutableTime(Now);
+        var worker = new FactWorker(_services.GetRequiredService<IServiceScopeFactory>(), time, NullLogger<FactWorker>.Instance);
 
-        await _worker.RunOnceAsync(default);
+        await worker.RunOnceAsync(default);
 
         Assert.Single(_invoker.Calls); // second never attempted
         Assert.Null(Load(second).FactsExtractedAt);
@@ -148,7 +192,8 @@ public sealed class FactWorkerTests : IDisposable
 
         _invoker.Enqueue("record_facts", Empty);
         _invoker.Enqueue("record_facts", Empty);
-        Assert.Equal(2, await _worker.RunOnceAsync(default));
+        time.Now += TimeSpan.FromMinutes(1);
+        Assert.Equal(2, await worker.RunOnceAsync(default));
         Assert.NotNull(Load(first).FactsExtractedAt);
         Assert.NotNull(Load(second).FactsExtractedAt);
     }

@@ -26,9 +26,14 @@ public sealed class FakeSmsSender : ISmsSender
     /// <summary>When set, only RelayAsync throws this exception; notices still go out.</summary>
     public Exception? ThrowOnRelay { get; set; }
 
+    /// <summary>When set, a send (or relay) to this number throws <see cref="ThrowOnSendToException"/>.</summary>
+    public string? ThrowOnSendTo { get; set; }
+    public Exception ThrowOnSendToException { get; set; } = new InvalidOperationException("send failed");
+
     public Task<string?> SendAsync(string fromE164, string toE164, string body, CancellationToken ct)
     {
         if (ThrowOnSend is not null) throw ThrowOnSend;
+        if (ThrowOnSendTo is not null && toE164 == ThrowOnSendTo) throw ThrowOnSendToException;
         _sent.Add((fromE164, toE164, body));
         return Task.FromResult<string?>($"SMfake{_sent.Count}");
     }

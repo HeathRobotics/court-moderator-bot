@@ -238,17 +238,78 @@ public sealed class AutoAnswerFlowTests : IDisposable
     }
 
     [Fact]
-    public async Task AskerSmsFailureKeepsAutoAnswered()
+    public async Task AskerSmsFailureRelaysQuestion()
     {
         var fact = AddFact();
         var q = AddQuestion();
         EnqueueAnswer(Answer, fact.Id);
-        _sms.ThrowOnSend = new InvalidOperationException("carrier down");
+        _sms.ThrowOnSendTo = ToddPhone;
 
         await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
 
-        Assert.Equal(DeliveryState.AutoAnswered, (await Reload(q.Id)).DeliveryState);
-        Assert.Single(await Floor(), e => e.EventType == "question.auto-answered");
+        var m = await Reload(q.Id);
+        Assert.Equal(DeliveryState.Delivered, m.DeliveryState);
+        Assert.Null(m.AutoAnswerText);
+        Assert.Null(m.AutoAnswerFactIds);
+        Assert.Null(m.AutoAnswerSource);
+        Assert.Equal([StephaniePhone], _sms.RelayedTo);
+        Assert.DoesNotContain(_sms.Sent, s => s.Body == OtherCopy); // no notice for an answer that never arrived
+        var events = (await Floor()).Select(e => e.EventType).ToList();
+        Assert.Equal(["question.auto-answered", "question.auto-answer-failed", "message.delivered"], events);
+    }
+
+    [Fact]
+    public async Task AskerWithPausedTextsGetsQuestionRelayed()
+    {
+        _db.RoutingLog.Add(new RoutingLogEntry { UserId = _toddUserId, EventType = "command.stop", At = AskedAt.AddDays(-1) });
+        _db.SaveChanges();
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        await AssertRelayedAsync(q);
+    }
+
+    private sealed class FailingAuditLog(IAuditLog inner, string failOn) : IAuditLog
+    {
+        public Task<AuditEntry> AppendAsync(Guid caseId, string eventType, object payload, CancellationToken ct) =>
+            eventType == failOn ? throw new InvalidOperationException("floor down") : inner.AppendAsync(caseId, eventType, payload, ct);
+        public Task<bool> VerifyAsync(CancellationToken ct) => inner.VerifyAsync(ct);
+        public IAsyncEnumerable<AuditEntry> ReadAsync(Guid caseId, CancellationToken ct) => inner.ReadAsync(caseId, ct);
+    }
+
+    [Fact]
+    public async Task FloorFailureAfterSaveRelaysQuestion()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+        var configuration = new ConfigurationBuilder().Build();
+        var moderator = Moderator(question: WorkThursday);
+        var audit = new FailingAuditLog(_auditLog, "question.auto-answered");
+        var applier = new DecisionApplier(_db, moderator, _sms, audit, NullLogger<DecisionApplier>.Instance,
+            new RephraseHandler(_db, _sms, audit, moderator, NullLogger<RephraseHandler>.Instance),
+            null, new AutoAnswerer(_db, _invoker, configuration, NullLogger<AutoAnswerer>.Instance), configuration);
+
+        await applier.ApplyAsync(q.Id, CancellationToken.None);
+
+        await AssertRelayedAsync(q);
+        Assert.DoesNotContain(_sms.Sent, s => s.To == ToddPhone);
+        Assert.Single(await Floor(), e => e.EventType == "message.delivered");
+    }
+
+    [Fact]
+    public async Task AnswerSourceIsStored()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        Assert.Equal("(from Stephanie's message on Dec 10)", (await Reload(q.Id)).AutoAnswerSource);
     }
 
     [Fact]

@@ -7,14 +7,22 @@ using Microsoft.Extensions.Logging;
 namespace CourtModerator.Api.Facts;
 
 /// <summary>
-/// Extracts case facts from delivered messages, oldest first within each case, retrying failures.
+/// Extracts case facts from delivered messages, oldest first within each case, retrying failures
+/// with backoff (<see cref="Backoff"/>) up to <see cref="MaxAttempts"/>.
 /// The same loop is the backfill on first start: every pre-existing Delivered message is pending.
 /// Never creates or relays messages. Assumes a single replica (infra/main.bicep maxReplicas: 1).
 /// </summary>
 public sealed class FactWorker : BackgroundService
 {
     public static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(5);
-    public const int MaxAttempts = 3;
+    /// <summary>Attempts before a message is given up (and becomes a hole the answerer checks for).</summary>
+    public const int MaxAttempts = 6;
+
+    /// <summary>Wait after the n-th failed attempt before the next one (exponential-ish backoff, about 3.6 h in all).</summary>
+    internal static readonly TimeSpan[] Backoff =
+    [
+        TimeSpan.FromMinutes(1), TimeSpan.FromMinutes(5), TimeSpan.FromMinutes(30), TimeSpan.FromHours(1), TimeSpan.FromHours(2),
+    ];
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly TimeProvider _time;
@@ -81,23 +89,27 @@ public sealed class FactWorker : BackgroundService
 
     private async Task<int> ProcessCaseAsync(Guid caseId, CancellationToken ct)
     {
-        List<Guid> ids;
+        List<(Guid Id, DateTimeOffset? NextAttemptAt)> pending;
         await using (var scope = _scopeFactory.CreateAsyncScope())
         {
             var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
             // SQLite cannot order DateTimeOffset, so ordering runs in memory.
-            ids = (await db.Messages.AsNoTracking()
+            pending = (await db.Messages.AsNoTracking()
                     .Where(m => m.CaseId == caseId && m.DeliveryState == DeliveryState.Delivered
                                 && m.FactsExtractedAt == null && m.FactsAttempts < MaxAttempts)
-                    .Select(m => new { m.Id, m.CreatedAt })
+                    .Select(m => new { m.Id, m.CreatedAt, m.FactsNextAttemptAt })
                     .ToListAsync(ct))
                 .OrderBy(m => m.CreatedAt).ThenBy(m => m.Id)
-                .Select(m => m.Id).ToList();
+                .Select(m => (m.Id, m.FactsNextAttemptAt)).ToList();
         }
 
         var processed = 0;
-        foreach (var id in ids)
+        var now = _time.GetUtcNow();
+        foreach (var (id, nextAttemptAt) in pending)
         {
+            // Keep order: a message waiting out its backoff holds back the later ones too.
+            if (nextAttemptAt is { } due && due > now)
+                break;
             try
             {
                 await using var scope = _scopeFactory.CreateAsyncScope();
@@ -125,12 +137,18 @@ public sealed class FactWorker : BackgroundService
             if (message is null || message.FactsExtractedAt is not null) return;
 
             message.FactsAttempts++;
+            var now = _time.GetUtcNow();
             if (message.FactsAttempts >= MaxAttempts)
             {
-                message.FactsExtractedAt = _time.GetUtcNow();
+                // Given up: readiness moves on, but the message is a hole in the record. The
+                // answerer relays while a given-up message is newer than the fact it would use.
+                message.FactsExtractedAt = now;
+                message.FactsNextAttemptAt = null;
                 _logger.LogError("Fact extraction gave up on message {MessageId} after {Attempts} attempts",
                     messageId, message.FactsAttempts);
             }
+            else
+                message.FactsNextAttemptAt = now + Backoff[Math.Min(message.FactsAttempts, Backoff.Length) - 1];
             await db.SaveChangesAsync(ct);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)

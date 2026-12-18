@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261218032823_AddFactsPendingIndex";
+    public override string LastMigrationId => "20261218074950_AddFactRetryBackoff";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -65,6 +65,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
             {
                 b.Property<Guid>("Id")
                     .ValueGeneratedOnAdd()
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid?>("AcceptedMessageId")
                     .HasColumnType("uniqueidentifier");
 
                 b.Property<decimal?>("Amount")
@@ -291,6 +294,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("AutoAnswerFactIds")
                     .HasColumnType("nvarchar(max)");
 
+                b.Property<string>("AutoAnswerSource")
+                    .HasColumnType("nvarchar(max)");
+
                 b.Property<string>("AutoAnswerText")
                     .HasColumnType("nvarchar(max)");
 
@@ -320,6 +326,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("int");
 
                 b.Property<DateTimeOffset?>("FactsExtractedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<DateTimeOffset?>("FactsNextAttemptAt")
                     .HasColumnType("datetimeoffset");
 
                 b.Property<string>("FinalText")

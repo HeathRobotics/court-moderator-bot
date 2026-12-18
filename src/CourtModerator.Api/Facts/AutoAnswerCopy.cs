@@ -24,6 +24,10 @@ public static class AutoAnswerCopy
                $"from {from} message on {Date(source, timeZone)}: {Clean(answer)}. Reply if that's wrong.";
     }
 
+    /// <summary>Where the answer came from, shown with it in the portal history for both parents.</summary>
+    public static string SourceNote(CaseFact source, Party sourceParty, string timeZone) =>
+        $"(from {FactExtractor.OneLine(sourceParty.DisplayName).Trim()}'s message on {Date(source, timeZone)})";
+
     internal static string TopicPhrase(FactQuestion q) => q.Topic switch
     {
         FactTopics.WorkSchedule when q.From is { } d && (q.To is null || q.To == d) =>

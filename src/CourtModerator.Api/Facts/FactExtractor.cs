@@ -21,6 +21,10 @@ public sealed partial class FactExtractor
     private const string ToolDescription =
         "Record the facts this message establishes about child support, alimony, work schedules and custody schedules, and which existing facts it supersedes or unsettles.";
     private const int ContextMessages = 20;
+    /// <summary>Recent auto-answered questions shown so a terse "that's wrong" can reach the cited facts.</summary>
+    private const int ContextAutoAnswers = 10;
+    /// <summary>Dated one-off facts that ended more than this many days before the send date are not listed.</summary>
+    internal const int ListedFactsDays = 60;
     private const string DefaultTimeZone = "America/New_York";
     /// <summary>Output budget for one extraction; a cut-off response throws rather than saving part of it.</summary>
     internal const int MaxTokens = 4096;
@@ -44,7 +48,8 @@ public sealed partial class FactExtractor
                             "time_range": { "type": "string", "description": "24-hour local time range HH:mm-HH:mm, e.g. 16:30-22:00. Omit when no time is stated." },
                             "details": { "type": "string", "description": "One short third-person sentence of what was said." },
                             "amount": { "type": "number", "description": "Stated amount for a payment or support amount." },
-                            "currency": { "type": "string", "description": "ISO currency code, e.g. USD." }
+                            "currency": { "type": "string", "description": "ISO currency code, e.g. USD." },
+                            "accepts_message": { "type": "integer", "description": "For kind agreement only: the # number of the earlier delivered message from the recipient whose proposal the sender accepts. An agreement without it is not recorded." }
                         },
                         "required": ["topic","subject","kind","details"],
                         "additionalProperties": false
@@ -91,7 +96,11 @@ public sealed partial class FactExtractor
         if (message is null || message.FactsExtractedAt is not null)
             return; // already done: a second run must never re-insert an older message's facts
 
-        if (message.DeliveryState != DeliveryState.Delivered || string.IsNullOrWhiteSpace(message.FinalText))
+        // Not (or no longer) Delivered: leave it pending, unmarked. The worker selects only Delivered
+        // messages, so it is extracted if a late carrier callback makes it Delivered again.
+        if (message.DeliveryState != DeliveryState.Delivered)
+            return;
+        if (string.IsNullOrWhiteSpace(message.FinalText))
         {
             await MarkExtractedAsync(message, ct);
             return;
@@ -109,29 +118,50 @@ public sealed partial class FactExtractor
         }
 
         var zone = ResolveZone(@case.TimeZone);
+        var sendDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(message.CreatedAt, zone).DateTime);
+
+        // Recent questions answered from the record, so a reply like "That's wrong" can reach the
+        // facts the answer cited. SQLite cannot order or compare DateTimeOffset: filtered in memory.
+        var autoAnswers = (await _db.Messages.AsNoTracking()
+                .Where(m => m.CaseId == message.CaseId && m.DeliveryState == DeliveryState.AutoAnswered
+                            && m.AutoAnswerText != null)
+                .Select(m => new { m.FromPartyId, m.FinalText, m.OriginalText, m.AutoAnswerText, m.AutoAnswerFactIds, m.CreatedAt })
+                .ToListAsync(ct))
+            .Where(m => m.CreatedAt < message.CreatedAt)
+            .OrderByDescending(m => m.CreatedAt)
+            .Take(ContextAutoAnswers)
+            .Reverse()
+            .Select(m => new AutoAnswerContext(m.FromPartyId, m.FinalText ?? m.OriginalText, m.AutoAnswerText!,
+                ParseFactIds(m.AutoAnswerFactIds), m.CreatedAt))
+            .ToList();
+        var citedIds = autoAnswers.SelectMany(a => a.FactIds).ToHashSet();
+
         // Only facts stated before this message: an older message (retried or extracted out of order)
-        // must never see, supersede or unsettle a newer fact. SQLite cannot compare DateTimeOffset,
-        // so the time filter runs in memory.
+        // must never see, supersede or unsettle a newer fact. Past one-off facts that ended long ago
+        // are left out (a schedule message cannot meaningfully replace them) unless a recent answer
+        // cited them. SQLite cannot compare DateTimeOffset, so the filters run in memory.
+        var listedFrom = sendDate.AddDays(-ListedFactsDays);
         var openFacts = (await _db.CaseFacts
                 .Where(f => f.CaseId == message.CaseId && f.SourceMessageId != message.Id
                             && (f.State == FactStates.Current || f.State == FactStates.Unsettled))
                 .ToListAsync(ct))
             .Where(f => f.SourceSentAt <= message.CreatedAt)
+            .Where(f => f.Recurrence is not null || f.From is null || (f.To ?? f.From) >= listedFrom || citedIds.Contains(f.Id))
             .ToList();
 
         // SQLite cannot order or compare DateTimeOffset, so the window is chosen in memory.
         var context = (await _db.Messages.AsNoTracking()
                 .Where(m => m.CaseId == message.CaseId && m.Id != message.Id && m.DeliveryState == DeliveryState.Delivered)
-                .Select(m => new { m.FromPartyId, m.FinalText, m.CreatedAt })
+                .Select(m => new { m.Id, m.FromPartyId, m.FinalText, m.CreatedAt })
                 .ToListAsync(ct))
             .Where(m => m.CreatedAt < message.CreatedAt && !string.IsNullOrWhiteSpace(m.FinalText))
             .OrderByDescending(m => m.CreatedAt)
             .Take(ContextMessages)
             .Reverse()
-            .Select(m => (m.FromPartyId, Text: m.FinalText!, m.CreatedAt))
+            .Select(m => new ContextMessage(m.Id, m.FromPartyId, m.FinalText!, m.CreatedAt))
             .ToList();
 
-        var userText = BuildUserText(@case, zone, message, sender, recipient, parties, openFacts, context);
+        var userText = BuildUserText(@case, zone, message, sender, recipient, parties, openFacts, context, autoAnswers);
         var json = await _invoker.InvokeToolAsync(_model, ToolName, ToolDescription, RecordFactsSchemaJson,
             FactPrompts.ExtractionSystem, userText, ct, MaxTokens);
 
@@ -146,6 +176,26 @@ public sealed partial class FactExtractor
             {
                 _logger.LogInformation("Dropped extracted fact for message {MessageId}: {Reason}", message.Id, reason);
                 continue;
+            }
+            if (fact.Kind == FactKinds.Agreement)
+            {
+                // An agreement must accept a proposal the recipient actually sent (in this case,
+                // delivered, before this message): the context lists only such messages, so the
+                // index must land on one from the recipient.
+                var accepted = item.AcceptsMessage is { } n && n >= 1 && n <= context.Count ? context[n - 1] : null;
+                if (accepted is not null && accepted.From == recipient.Id)
+                    fact.AcceptedMessageId = accepted.Id;
+                else if (fact.SubjectPartyId == sender.Id)
+                {
+                    // Unverified, but still what the sender says about their own arrangement.
+                    fact.Kind = FactKinds.Statement;
+                    _logger.LogInformation("Unverified agreement for message {MessageId} kept as a statement.", message.Id);
+                }
+                else
+                {
+                    _logger.LogInformation("Dropped extracted fact for message {MessageId}: agreement about the recipient accepts no proposal of theirs", message.Id);
+                    continue;
+                }
             }
             fact.Id = Guid.NewGuid();
             fact.CaseId = message.CaseId;
@@ -166,7 +216,16 @@ public sealed partial class FactExtractor
             var replacement = newFacts.FirstOrDefault(n => CanSupersede(n, old, sender));
             if (replacement is null)
             {
-                _logger.LogInformation("Ignored supersede of fact {FactId} for message {MessageId}: no matching new fact.", id, message.Id);
+                // The model says this message changes the fact but gave no valid replacement (dropped
+                // by validation, wrong topic or parent): it must not stay current. Unsettle it when the
+                // sender may; otherwise ignore the request.
+                if (CanUnsettle(old, sender))
+                {
+                    old.State = FactStates.Unsettled;
+                    _logger.LogInformation("Unsettled fact {FactId} for message {MessageId}: supersede had no valid replacement.", id, message.Id);
+                }
+                else
+                    _logger.LogInformation("Ignored supersede of fact {FactId} for message {MessageId}: no matching new fact.", id, message.Id);
                 continue;
             }
             old.State = FactStates.Superseded;
@@ -233,8 +292,19 @@ public sealed partial class FactExtractor
         return TimeZoneInfo.FindSystemTimeZoneById(DefaultTimeZone);
     }
 
+    private sealed record ContextMessage(Guid Id, Guid From, string Text, DateTimeOffset At);
+
+    private sealed record AutoAnswerContext(Guid Asker, string Question, string Answer, List<Guid> FactIds, DateTimeOffset At);
+
+    private static List<Guid> ParseFactIds(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return [];
+        try { return JsonSerializer.Deserialize<List<Guid>>(json) ?? []; }
+        catch (JsonException) { return []; }
+    }
+
     private static string BuildUserText(Case @case, TimeZoneInfo zone, Message message, Party sender, Party recipient,
-        List<Party> parties, List<CaseFact> openFacts, List<(Guid From, string Text, DateTimeOffset At)> context)
+        List<Party> parties, List<CaseFact> openFacts, List<ContextMessage> context, List<AutoAnswerContext> autoAnswers)
     {
         string Name(Guid partyId) => OneLine(parties.FirstOrDefault(p => p.Id == partyId)?.DisplayName ?? "unknown");
         static string Date(DateOnly? d) => d?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "?";
@@ -264,12 +334,24 @@ public sealed partial class FactExtractor
         AppendFacts("Current facts", openFacts.Where(f => f.State == FactStates.Current));
         AppendFacts("Unsettled facts (not answerable until restated)", openFacts.Where(f => f.State == FactStates.Unsettled));
 
-        sb.AppendLine($"Earlier delivered messages, oldest first (last {ContextMessages}):");
+        sb.AppendLine($"Earlier delivered messages, oldest first (last {ContextMessages}), numbered for accepts_message:");
         if (context.Count == 0) sb.AppendLine("(none)");
-        foreach (var m in context)
+        for (var i = 0; i < context.Count; i++)
         {
+            var m = context[i];
             var at = TimeZoneInfo.ConvertTime(m.At, zone).ToString("ddd yyyy-MM-dd", CultureInfo.InvariantCulture);
-            sb.AppendLine($"[{at}] {Name(m.From)}: {NeutralizeFence(OneLine(m.Text))}");
+            sb.AppendLine($"#{i + 1} [{at}] {Name(m.From)}: {NeutralizeFence(OneLine(m.Text))}");
+        }
+        sb.AppendLine();
+
+        sb.AppendLine($"Questions Court Moderator answered from the record, oldest first (last {ContextAutoAnswers}):");
+        if (autoAnswers.Count == 0) sb.AppendLine("(none)");
+        foreach (var a in autoAnswers)
+        {
+            var at = TimeZoneInfo.ConvertTime(a.At, zone).ToString("ddd yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var ids = a.FactIds.Count == 0 ? "none" : string.Join(", ", a.FactIds);
+            sb.AppendLine($"[{at}] Court Moderator answered {Name(a.Asker)}'s question \"{NeutralizeFence(OneLine(a.Question))}\" " +
+                          $"with: {NeutralizeFence(OneLine(a.Answer))} (cited fact ids: {ids})");
         }
         sb.AppendLine();
 
@@ -291,7 +373,7 @@ public sealed partial class FactExtractor
     // ---------------------------------------------------------------- parsing & validation
 
     private sealed record RawFact(string? Topic, string? Subject, string? Kind, string? From, string? To,
-        string? Recurrence, string? TimeRange, string? Details, decimal? Amount, string? Currency);
+        string? Recurrence, string? TimeRange, string? Details, decimal? Amount, string? Currency, int? AcceptsMessage);
 
     private sealed record RawOutput(List<RawFact> NewFacts, List<string> SupersedeIds, List<string> UnsettleIds);
 
@@ -309,7 +391,8 @@ public sealed partial class FactExtractor
             facts.Add(new RawFact(Str(e, "topic"), Str(e, "subject"), Str(e, "kind"), Str(e, "from"), Str(e, "to"),
                 Str(e, "recurrence"), Str(e, "time_range"), Str(e, "details"),
                 e.TryGetProperty("amount", out var a) && a.ValueKind == JsonValueKind.Number && a.TryGetDecimal(out var d) ? d : null,
-                Str(e, "currency")));
+                Str(e, "currency"),
+                e.TryGetProperty("accepts_message", out var am) && am.ValueKind == JsonValueKind.Number && am.TryGetInt32(out var n) ? n : null));
         }
         return new RawOutput(facts, Ids(root, "supersede_fact_ids"), Ids(root, "unsettle_fact_ids"));
 

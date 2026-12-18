@@ -7,6 +7,7 @@ export interface PortalMessage {
   aiVersion: boolean;
   status: string;
   autoAnswer?: string | null;
+  autoAnswerSource?: string | null;
 }
 
 export function formatAt(at: string): string {
@@ -30,6 +31,7 @@ export function MessageList({ messages, otherName }: { messages: PortalMessage[]
               <div className="delivered">
                 <span className="hint">Answered automatically:</span>
                 <p className="bubble-text">{m.autoAnswer}</p>
+                {m.autoAnswerSource && <p className="hint">{m.autoAnswerSource}</p>}
               </div>
             )}
             {sent && m.deliveredText && (

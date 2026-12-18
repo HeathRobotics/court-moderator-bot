@@ -240,8 +240,9 @@ public sealed class DecisionApplier
 
     /// <summary>
     /// Answers a clean, pure factual question from the case record instead of relaying it. Returns false
-    /// (and changes nothing) whenever any condition fails or anything throws before the save, so the
-    /// caller relays as usual: auto-answering never holds a message.
+    /// whenever any condition fails or anything throws before the save, and also when the answer could
+    /// not be recorded on the floor or texted to the asker (the auto-answer is then undone in memory),
+    /// so the caller relays as usual: auto-answering never holds or loses a question.
     /// </summary>
     private async Task<bool> TryAutoAnswerAsync(
         Message message,
@@ -259,6 +260,7 @@ public sealed class DecisionApplier
         AutoAnswer? answer;
         string askerBody;
         string otherBody;
+        string sourceNote;
         try
         {
             // Read per message so a config change applies without a restart (where config reloads).
@@ -269,6 +271,13 @@ public sealed class DecisionApplier
                 || await EarlierMessageInFlightAsync(message, ct))
             {
                 _logger.LogInformation("Question {MessageId} relayed: the case record is not ready", message.Id);
+                return false;
+            }
+
+            // An asker who paused texts (STOP) would never get the answer: relay so nothing is lost.
+            if (asker.UserId is { } askerUserId && await TextsPaused.IsPausedAsync(_db, askerUserId, ct))
+            {
+                _logger.LogInformation("Question {MessageId} relayed: the asker has paused texts", message.Id);
                 return false;
             }
 
@@ -292,6 +301,7 @@ public sealed class DecisionApplier
             var timeZone = message.Case!.TimeZone;
             askerBody = AutoAnswerCopy.ForAsker(answer.AnswerText, asker, source, sourceParty, timeZone);
             otherBody = AutoAnswerCopy.ForOther(answer.AnswerText, asker, other, source, sourceParty, question, timeZone);
+            sourceNote = AutoAnswerCopy.SourceNote(source, sourceParty, timeZone);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -302,26 +312,54 @@ public sealed class DecisionApplier
         message.DeliveryState = DeliveryState.AutoAnswered;
         message.AutoAnswerText = answer.AnswerText;
         message.AutoAnswerFactIds = JsonSerializer.Serialize(answer.Facts.Select(f => f.Id));
+        message.AutoAnswerSource = sourceNote;
         await _db.SaveChangesAsync(ct);
 
-        await _auditLog.AppendAsync(caseId, "question.auto-answered",
-            MessageSnapshot.Build(message, decision,
-                ("question", message.FinalText),
-                ("answer", message.AutoAnswerText),
-                ("factIds", answer.Facts.Select(f => f.Id).ToList()),
-                ("sourceMessageIds", answer.Facts.Select(f => f.SourceMessageId).Distinct().ToList()),
-                ("extractionModels", answer.Facts.Select(f => f.ModelId).Distinct().ToList()),
-                ("answerModel", answer.AnswerModel)),
-            ct);
+        try
+        {
+            await _auditLog.AppendAsync(caseId, "question.auto-answered",
+                MessageSnapshot.Build(message, decision,
+                    ("question", message.FinalText),
+                    ("answer", message.AutoAnswerText),
+                    ("factIds", answer.Facts.Select(f => f.Id).ToList()),
+                    ("sourceMessageIds", answer.Facts.Select(f => f.SourceMessageId).Distinct().ToList()),
+                    ("extractionModels", answer.Facts.Select(f => f.ModelId).Distinct().ToList()),
+                    ("answerModel", answer.AnswerModel)),
+                ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Saved as AutoAnswered but unrecorded, and the job is not retried (no longer Received):
+            // relay (best effort) rather than leave the question lost.
+            _logger.LogError(ex, "Floor append failed for auto-answered question {MessageId}; relaying instead", message.Id);
+            UndoAutoAnswer(message);
+            return false;
+        }
 
-        // The floor already records the answer: a failed text is logged and the state stays AutoAnswered.
         try
         {
             await _smsSender.SendAsync(twilioNumber, asker.PhoneE164, askerBody, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogError(ex, "Auto-answer text to the asker failed for question {MessageId}", message.Id);
+            // The asker never got the answer: relay the question instead, and say so on the floor.
+            _logger.LogError(ex, "Auto-answer text to the asker failed for question {MessageId}; relaying instead", message.Id);
+            UndoAutoAnswer(message);
+            try
+            {
+                await _auditLog.AppendAsync(caseId, "question.auto-answer-failed",
+                    MessageSnapshot.Build(message, decision,
+                        ("answer", answer.AnswerText),
+                        ("reason", "asker_sms_failed"),
+                        ("exceptionType", ex.GetType().Name),
+                        ("errorCode", DeliveryReceipts.ErrorCode(ex))),
+                    ct);
+            }
+            catch (Exception floorEx) when (floorEx is not OperationCanceledException)
+            {
+                _logger.LogError(floorEx, "Floor append failed for auto-answer failure of question {MessageId}", message.Id);
+            }
+            return false;
         }
 
         try
@@ -335,6 +373,15 @@ public sealed class DecisionApplier
         }
 
         return true;
+    }
+
+    /// <summary>Back to a plain clean question (in memory) so the relay path saves it as relayed.</summary>
+    private static void UndoAutoAnswer(Message message)
+    {
+        message.DeliveryState = DeliveryState.Received;
+        message.AutoAnswerText = null;
+        message.AutoAnswerFactIds = null;
+        message.AutoAnswerSource = null;
     }
 
     /// <summary>An earlier message in the case still being moderated may change the record: wait for it.</summary>
