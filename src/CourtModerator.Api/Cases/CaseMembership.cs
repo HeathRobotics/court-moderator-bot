@@ -16,6 +16,13 @@ public enum JoinOutcome { Joined, InvalidCode, AlreadyInCase }
 
 public sealed record JoinResult(JoinOutcome Outcome, Case? Case = null);
 
+/// <summary>
+/// How the joiner consented. <paramref name="RecordId"/> is the <see cref="ConsentRecord"/> the caller
+/// wrote (named on the case floor). <paramref name="SendOptInConfirmation"/> is false only when the caller
+/// has already sent the opt-in confirmation itself (a new web sign-up), so nobody gets it twice.
+/// </summary>
+public sealed record JoinConsent(string Method, Guid? RecordId, bool SendOptInConfirmation);
+
 /// <summary>Creates cases from invitations and lets the second parent join with a code.</summary>
 public sealed class CaseMembership(
     AppDbContext db,
@@ -36,7 +43,7 @@ public sealed class CaseMembership(
     public async Task<CreatedCase> CreateAsync(User inviter, string otherParentName, string invitationCode, CancellationToken ct)
     {
         var now = clock.GetUtcNow();
-        var invitation = await db.InvitationCodes.FindAsync([invitationCode], ct);
+        var invitation = await db.InvitationCodes.AsNoTracking().FirstOrDefaultAsync(i => i.Code == invitationCode, ct);
         if (invitation is null || invitation.UsedAt is not null || invitation.ExpiresAt <= now)
             throw new InvalidOperationException("invalid invitation");
 
@@ -78,30 +85,64 @@ public sealed class CaseMembership(
             TwilioNumberE164 = platformNumber,
             MessagingServiceSid = config["Twilio:MessagingServiceSid"] ?? string.Empty,
         });
-        invitation.UsedByUserId = inviter.Id;
-        invitation.UsedAt = now;
-        invitation.CaseId = @case.Id;
         var code = await AddNewJoinCodeAsync(@case.Id, now, ct);
 
-        // The pre-check above cannot stop a concurrent create taking the same short id before this
-        // save; the unique index catches it, and a fresh id is tried within the same attempt cap.
-        while (true)
+        await using (var tx = await db.Database.BeginTransactionAsync(ct))
         {
-            try
+            // Single use: of two concurrent creates with the same invitation exactly one claims it;
+            // the other rolls back and leaves no case behind.
+            var claimed = await db.InvitationCodes
+                .Where(i => i.Code == invitationCode && i.UsedAt == null)
+                .ExecuteUpdateAsync(u => u
+                    .SetProperty(i => i.UsedAt, now)
+                    .SetProperty(i => i.UsedByUserId, inviter.Id)
+                    .SetProperty(i => i.CaseId, @case.Id), ct);
+            if (claimed != 1)
             {
-                await db.SaveChangesAsync(ct);
-                break;
+                await tx.RollbackAsync(ct);
+                foreach (var added in db.ChangeTracker.Entries().Where(e => e.State == EntityState.Added).ToList())
+                    added.State = EntityState.Detached;
+                throw new InvalidOperationException("invalid invitation");
             }
-            catch (DbUpdateException)
-            {
-                // Only a short-id collision is retried; any other failure propagates.
-                if (!await ShortIdTakenByAnotherCaseAsync(@case, ct)) throw;
-                shortId = await NewShortIdAsync(() => attempts++, ct);
-                @case.ShortId = shortId;
-            }
-        }
 
-        await audit.AppendAsync(@case.Id, "case.created", new { inviterPartyId = inviterParty.Id, shortId }, ct);
+            // The pre-check above cannot stop a concurrent create taking the same short id before this
+            // save; the unique index catches it, and a fresh id is tried within the same attempt cap.
+            while (true)
+            {
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                    break;
+                }
+                catch (DbUpdateException)
+                {
+                    // Only a short-id collision is retried; any other failure propagates.
+                    if (!await ShortIdTakenByAnotherCaseAsync(@case, ct)) throw;
+                    shortId = await NewShortIdAsync(() => attempts++, ct);
+                    @case.ShortId = shortId;
+                }
+            }
+            await tx.CommitAsync(ct);
+        }
+        // Keep a tracked copy of the invitation in step with the claimed row.
+        if (db.InvitationCodes.Local.FirstOrDefault(i => i.Code == invitationCode) is { } trackedInvitation)
+            await db.Entry(trackedInvitation).ReloadAsync(ct);
+
+        // The creator's consent goes on the case floor with the case itself.
+        var inviterConsent = (await db.ConsentRecords.AsNoTracking().Where(r => r.UserId == inviter.Id).ToListAsync(ct))
+            .OrderByDescending(r => r.At).FirstOrDefault();
+        await audit.AppendAsync(@case.Id, "case.created", new
+        {
+            inviterPartyId = inviterParty.Id,
+            shortId,
+            inviterConsent = inviterConsent is null ? null : new
+            {
+                consentRecordId = inviterConsent.Id,
+                method = inviterConsent.Method,
+                consentTextVersion = inviterConsent.ConsentTextVersion,
+                at = inviterConsent.At,
+            },
+        }, ct);
         return new CreatedCase(@case, code);
     }
 
@@ -135,7 +176,7 @@ public sealed class CaseMembership(
     /// code exactly one wins; the loser gets <see cref="JoinOutcome.InvalidCode"/>, changes nothing
     /// and is sent nothing. Ordering stays claim/save → floor → SMS.
     /// </summary>
-    public async Task<JoinResult> JoinAsync(User joiner, string joinCode, string consentMethod, CancellationToken ct)
+    public async Task<JoinResult> JoinAsync(User joiner, string joinCode, JoinConsent consent, CancellationToken ct)
     {
         var (outcome, @case, invitee) = await PreviewJoinAsync(joiner, joinCode, ct);
         if (outcome != JoinOutcome.Joined)
@@ -170,12 +211,18 @@ public sealed class CaseMembership(
             await tx.CommitAsync(ct);
         }
 
-        await audit.AppendAsync(@case.Id, "case.joined",
-            new { inviteePartyId = invitee.Id, consentMethod, consentTextVersion = ConsentText.Version }, ct);
+        await audit.AppendAsync(@case.Id, "case.joined", new
+        {
+            inviteePartyId = invitee.Id,
+            consentMethod = consent.Method,
+            consentTextVersion = ConsentText.Version,
+            consentRecordId = consent.RecordId,
+        }, ct);
 
         var from = @case.Number?.TwilioNumberE164 is { Length: > 0 } n ? n : PlatformNumber;
         var inviter = @case.Parties.First(p => p.Role == PartyRole.Inviter);
-        await NotifyAsync(from, joiner.PhoneE164, SmsCopy.OptInConfirmation, ct);
+        if (consent.SendOptInConfirmation)
+            await NotifyAsync(from, joiner.PhoneE164, SmsCopy.OptInConfirmation, ct);
         await NotifyAsync(from, inviter.PhoneE164, SmsCopy.JoinedNotice(invitee.DisplayName, @case.ShortId), ct);
         return new JoinResult(JoinOutcome.Joined, @case);
     }

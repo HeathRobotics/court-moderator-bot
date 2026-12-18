@@ -83,6 +83,35 @@ az sql server firewall-rule delete -g rg-court-moderator -s "$SQL" -n operator-t
 CM_LIVE_ANTHROPIC=1 ANTHROPIC_API_KEY=... dotnet test --filter LiveAnthropicSmokeTests
 ```
 
+## Portal
+
+URLs:
+- `https://portal.heathrobotics.io/` landing page
+- `https://portal.heathrobotics.io/signup` parent sign-up (needs an invitation code)
+- `https://portal.heathrobotics.io/app/signin` sign-in (texted code)
+- `https://portal.heathrobotics.io/app/admin/invitations` invitations (operators only)
+
+Secrets: sign-in uses the `auth-otp-key` and `admin-phones` Key Vault secrets from [step 2](#2-add-the-secrets-to-key-vault).
+
+> **Before the first deploy that includes the portal, add both secrets.** Production was set up before they existed. Run the `auth-otp-key` and `admin-phones` commands from [step 2](#2-add-the-secrets-to-key-vault). Without them the revision fails to provision (the Bicep references both secrets), and the app refuses to start without `Auth:OtpKey`.
+>
+> Pre-check before every manual deploy. It prints only the secret ids, never their values, and fails if either secret is missing:
+>
+> ```bash
+> KV=$(az keyvault list -g rg-court-moderator --query "[0].name" -o tsv)
+> for s in auth-otp-key admin-phones; do az keyvault secret show --vault-name "$KV" -n "$s" --query id -o tsv || echo "MISSING: $s"; done
+> ```
+
+> **Do not invite real parents until the Messaging Service's campaign covers 2FA (sign-in codes): move it to a Low Volume Mixed campaign that includes the 2FA use case.**
+
+Inviting a family:
+1. Sign in as an operator, open Invitations, and create a code (add a note to remember who it is for).
+2. Send the ready-made line: "Sign up at portal.heathrobotics.io/signup with invitation code <CODE>. It expires on <date>."
+3. The parent signs up and starts the case.
+4. They give the join code to the other parent, who either signs up and joins in the portal or texts `JOIN <code>`.
+
+Proxy trust: forwarded headers (client IP, scheme) are trusted on the assumption of exactly one proxy, the Container Apps ingress. Putting Front Door or a CDN in front requires revisiting `ForwardLimit` first.
+
 ## Day to day
 - **Deploy:** merge to `main`.
 - **Logs:** Azure portal → `ca-courtmod-api` → Log stream, or Log Analytics (`ContainerAppConsoleLogs_CL`).

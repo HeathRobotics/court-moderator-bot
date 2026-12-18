@@ -167,9 +167,10 @@ public sealed class InboundFlow(
             user = new User { Id = Guid.NewGuid(), PhoneE164 = text.From, DisplayName = invitee!.DisplayName, CreatedAt = now };
             db.Users.Add(user);
         }
+        var consentRecordId = Guid.NewGuid();
         db.ConsentRecords.Add(new ConsentRecord
         {
-            Id = Guid.NewGuid(),
+            Id = consentRecordId,
             UserId = user.Id,
             Method = "sms-join",
             ConsentTextVersion = ConsentText.Version,
@@ -178,7 +179,7 @@ public sealed class InboundFlow(
         db.JoinAttempts.Add(new JoinAttempt { PhoneE164 = text.From, At = now, Succeeded = true });
         if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct)) return;
 
-        var result = await membership.JoinAsync(user, joinCode, "sms-join", ct);
+        var result = await membership.JoinAsync(user, joinCode, new JoinConsent("sms-join", consentRecordId, SendOptInConfirmation: true), ct);
         if (result.Outcome != JoinOutcome.Joined)
         {
             // Lost a race for the code between the check and the join.

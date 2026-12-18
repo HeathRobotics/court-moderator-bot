@@ -90,20 +90,77 @@ public class AuthEndpointsTests
     }
 
     [Fact]
-    public async Task SignupCodeGuessingIsThrottledPerPhone()
+    public async Task SignupCodeFailuresNamingOnePhoneDoNotThrottleThatPhone()
     {
+        // Ruling R17: the unauthenticated check is throttled per client IP only, so naming someone's
+        // phone in failed signups cannot lock that person out.
         using var f = await NewFactoryAsync();
         await AddInvitationAsync(f, "INV-ABC234");
         var client = f.NewAppClient();
-        object Body(string code) => new { phone = Phone, mode = "signup", code, name = "Alice", consent = true };
-        for (var i = 0; i < 5; i++)
-            Assert.Equal(HttpStatusCode.BadRequest, (await client.PostAsJsonAsync("/api/auth/code", Body("INV-ZZZZZ" + i))).StatusCode);
+        HttpRequestMessage Req(int i, string code) => new(HttpMethod.Post, "/api/auth/code")
+        {
+            Headers = { { "X-Forwarded-For", $"203.0.113.{i}" } },
+            Content = JsonContent.Create(new { phone = Phone, mode = "signup", code, name = "Alice", consent = true }),
+        };
+        for (var i = 0; i < 10; i++)
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(Req(i, "INV-ZZZZZ" + i))).StatusCode);
 
-        var r = await client.PostAsJsonAsync("/api/auth/code", Body("INV-ABC234"));
+        var r = await client.SendAsync(Req(50, "INV-ABC234"));
 
-        Assert.Equal(HttpStatusCode.TooManyRequests, r.StatusCode);
-        Assert.Equal("Too many tries. Please wait and try again.", (await JsonOf(r)).GetProperty("error").GetString());
-        Assert.Empty(f.Sms.Sent);
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+    }
+
+    [Fact]
+    public async Task ThrottledSignupCodeChecksWriteNoAttemptRows()
+    {
+        using var f = await NewFactoryAsync();
+        var client = f.NewAppClient();
+        HttpRequestMessage Req(int i) => new(HttpMethod.Post, "/api/auth/code")
+        {
+            Headers = { { "X-Forwarded-For", "203.0.113.9" } },
+            Content = JsonContent.Create(new { phone = $"555100{i:D4}", mode = "signup", code = "999999", name = "A", consent = true }),
+        };
+        for (var i = 0; i < 20; i++)
+            Assert.Equal(HttpStatusCode.BadRequest, (await client.SendAsync(Req(i))).StatusCode);
+        var before = await f.WithDbAsync(db => db.JoinAttempts.CountAsync());
+
+        for (var i = 20; i < 23; i++)
+            Assert.Equal(HttpStatusCode.TooManyRequests, (await client.SendAsync(Req(i))).StatusCode);
+
+        Assert.Equal(20, before);
+        Assert.Equal(before, await f.WithDbAsync(db => db.JoinAttempts.CountAsync()));
+    }
+
+    [Fact]
+    public async Task FailedSignupsNamingAPhoneDoNotThrottleThatUsersCreateOrJoin()
+    {
+        using var f = await NewFactoryAsync();
+        var inviter = await AddUserAsync(f, "+15550005555", "Inviter");
+        await AddUserAsync(f, Phone, "Victim");
+        await AddInvitationAsync(f, "INV-ABC234");
+        await AddInvitationAsync(f, "INV-DEF567");
+        string join;
+        using (var scope = f.Services.CreateScope())
+            join = (await scope.ServiceProvider.GetRequiredService<CaseMembership>()
+                .CreateAsync(inviter, "Victim", "INV-ABC234", CancellationToken.None)).JoinCode;
+        var attacker = f.NewAppClient();
+        for (var i = 0; i < 10; i++)
+        {
+            var req = new HttpRequestMessage(HttpMethod.Post, "/api/auth/code")
+            {
+                Headers = { { "X-Forwarded-For", $"198.51.100.{i}" } },
+                Content = JsonContent.Create(new { phone = Phone, mode = "signup", code = "INV-ZZZZZ" + i, name = "X", consent = true }),
+            };
+            Assert.Equal(HttpStatusCode.BadRequest, (await attacker.SendAsync(req)).StatusCode);
+        }
+        var victim = f.NewAppClient();
+        (await f.SignInAsync(victim, Phone)).EnsureSuccessStatusCode();
+
+        var create = await victim.PostAsJsonAsync("/api/cases", new { invitationCode = "INV-DEF567", otherParentName = "Sam" });
+        var joined = await victim.PostAsJsonAsync("/api/cases/join", new { joinCode = join, consent = true });
+
+        Assert.Equal(HttpStatusCode.Created, create.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, joined.StatusCode);
     }
 
     [Fact]
@@ -238,12 +295,132 @@ public class AuthEndpointsTests
 
         var verify = await victim.PostAsJsonAsync("/api/auth/verify", new { phone = Phone, otp = f.LastCodeFor(Phone) });
 
-        Assert.Equal("/app/", (await JsonOf(verify)).GetProperty("next").GetString());
+        // The code is carried to the join form, which still requires the in-app consent box.
+        Assert.Equal($"/app/?join={join}", (await JsonOf(verify)).GetProperty("next").GetString());
         Assert.Equal(HttpStatusCode.OK, (await victim.GetAsync("/api/me")).StatusCode);
         await f.WithDbAsync(async db =>
         {
             Assert.Equal(CaseStatus.Pending, (await db.Cases.FindAsync(caseId))!.Status);
             Assert.Empty(db.ConsentRecords);
+        });
+    }
+
+    [Fact]
+    public async Task SignupWithAnInvitationForAnExistingUserPointsToNewCase()
+    {
+        using var f = await NewFactoryAsync();
+        await AddUserAsync(f, Phone, "Known");
+        await AddInvitationAsync(f, "INV-ABC234");
+        var client = f.NewAppClient();
+        (await client.PostAsJsonAsync("/api/auth/code",
+            new { phone = Phone, mode = "signup", code = "inv-abc234", name = "Known", consent = true })).EnsureSuccessStatusCode();
+
+        var verify = await client.PostAsJsonAsync("/api/auth/verify", new { phone = Phone, otp = f.LastCodeFor(Phone) });
+
+        Assert.Equal("/app/new?invite=INV-ABC234", (await JsonOf(verify)).GetProperty("next").GetString());
+        await f.WithDbAsync(async db => Assert.Empty(await db.ConsentRecords.ToListAsync()));
+    }
+
+    [Fact]
+    public async Task InvitationSignupGetsExactlyOneOptInConfirmationAfterConsentIsSaved()
+    {
+        using var f = await NewFactoryAsync();
+        await AddInvitationAsync(f, "INV-ABC234");
+        var client = f.NewAppClient();
+        (await client.PostAsJsonAsync("/api/auth/code",
+            new { phone = Phone, mode = "signup", code = "INV-ABC234", name = "Alice", consent = true })).EnsureSuccessStatusCode();
+
+        (await client.PostAsJsonAsync("/api/auth/verify", new { phone = Phone, otp = f.LastCodeFor(Phone) })).EnsureSuccessStatusCode();
+
+        var confirmation = Assert.Single(f.Sms.Sent, s => s.To == Phone && s.Body == CourtModerator.Api.Worker.SmsCopy.OptInConfirmation);
+        Assert.Equal(PortalFactory.PlatformNumber, confirmation.From);
+        await f.WithDbAsync(async db => Assert.Single(await db.ConsentRecords.ToListAsync()));
+    }
+
+    [Fact]
+    public async Task JoinCodeSignupGetsExactlyOneOptInConfirmationAndTheFloorNamesItsConsentRecord()
+    {
+        using var f = await NewFactoryAsync();
+        var inviter = await AddUserAsync(f, "+15550005555", "Inviter");
+        await AddInvitationAsync(f, "INV-ABC234");
+        CreatedCase created;
+        using (var scope = f.Services.CreateScope())
+            created = await scope.ServiceProvider.GetRequiredService<CaseMembership>()
+                .CreateAsync(inviter, "Alice", "INV-ABC234", CancellationToken.None);
+        var client = f.NewAppClient();
+        (await client.PostAsJsonAsync("/api/auth/code",
+            new { phone = Phone, mode = "signup", code = created.JoinCode, name = "Alice", consent = true })).EnsureSuccessStatusCode();
+
+        (await client.PostAsJsonAsync("/api/auth/verify", new { phone = Phone, otp = f.LastCodeFor(Phone) })).EnsureSuccessStatusCode();
+
+        Assert.Single(f.Sms.Sent, s => s.To == Phone && s.Body == CourtModerator.Api.Worker.SmsCopy.OptInConfirmation);
+        await f.WithDbAsync(async db =>
+        {
+            var record = await db.ConsentRecords.SingleAsync();
+            var joined = await db.AuditEntries.SingleAsync(e => e.CaseId == created.Case.Id && e.EventType == "case.joined");
+            using var payload = JsonDocument.Parse(joined.PayloadJson);
+            Assert.Equal(record.Id, payload.RootElement.GetProperty("consentRecordId").GetGuid());
+        });
+    }
+
+    [Fact]
+    public async Task SmsJoinGetsExactlyOneOptInConfirmationAndTheFloorNamesItsConsentRecord()
+    {
+        using var f = await NewFactoryAsync();
+        var inviter = await AddUserAsync(f, "+15550005555", "Inviter");
+        await AddInvitationAsync(f, "INV-ABC234");
+        using var scope = f.Services.CreateScope();
+        var sp = scope.ServiceProvider;
+        var created = await sp.GetRequiredService<CaseMembership>().CreateAsync(inviter, "Alice", "INV-ABC234", CancellationToken.None);
+        var flow = new CourtModerator.Api.Inbound.InboundFlow(
+            sp.GetRequiredService<CourtModerator.Api.Data.AppDbContext>(),
+            sp.GetRequiredService<CourtModerator.Api.Floor.IAuditLog>(),
+            sp.GetRequiredService<CourtModerator.Api.Inbound.IRelayQueue>(),
+            sp.GetRequiredService<CourtModerator.Api.Sms.ISmsSender>(),
+            sp.GetRequiredService<CaseMembership>(), TimeProvider.System,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+
+        await flow.ProcessAsync(new CourtModerator.Api.Inbound.InboundText(
+            Phone, PortalFactory.PlatformNumber, "JOIN " + created.JoinCode, "SMjoin1"), CancellationToken.None);
+
+        Assert.Single(f.Sms.Sent, s => s.To == Phone && s.Body == CourtModerator.Api.Worker.SmsCopy.OptInConfirmation);
+        await f.WithDbAsync(async db =>
+        {
+            var record = await db.ConsentRecords.SingleAsync(r => r.Method == "sms-join");
+            var joined = await db.AuditEntries.SingleAsync(e => e.CaseId == created.Case.Id && e.EventType == "case.joined");
+            using var payload = JsonDocument.Parse(joined.PayloadJson);
+            Assert.Equal(record.Id, payload.RootElement.GetProperty("consentRecordId").GetGuid());
+        });
+    }
+
+    [Fact]
+    public async Task ConsentRecordCarriesTheEvidenceFromWhenTheBoxWasTicked()
+    {
+        using var f = await NewFactoryAsync();
+        await AddInvitationAsync(f, "INV-ABC234");
+        var client = f.NewAppClient();
+        var codeReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/code")
+        {
+            Headers = { { "X-Forwarded-For", "203.0.113.9" }, { "User-Agent", "TickedTheBox/1.0" } },
+            Content = JsonContent.Create(new { phone = Phone, mode = "signup", code = "INV-ABC234", name = "A", consent = true }),
+        };
+        (await client.SendAsync(codeReq)).EnsureSuccessStatusCode();
+        var afterCode = DateTimeOffset.UtcNow;
+        await Task.Delay(20);
+        var verifyReq = new HttpRequestMessage(HttpMethod.Post, "/api/auth/verify")
+        {
+            Headers = { { "X-Forwarded-For", "203.0.113.50" }, { "User-Agent", "Verifier/2.0" } },
+            Content = JsonContent.Create(new { phone = Phone, otp = f.LastCodeFor(Phone) }),
+        };
+        (await client.SendAsync(verifyReq)).EnsureSuccessStatusCode();
+
+        await f.WithDbAsync(async db =>
+        {
+            var record = await db.ConsentRecords.SingleAsync();
+            Assert.Equal("203.0.113.9", record.ClientIp);
+            Assert.Equal("TickedTheBox/1.0", record.UserAgent);
+            Assert.True(record.At <= afterCode, $"consent At {record.At:O} should be no later than {afterCode:O}");
+            Assert.Equal(ConsentText.Version, record.ConsentTextVersion);
         });
     }
 

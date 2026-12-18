@@ -9,3 +9,6 @@ infra
 .claude
 .superpowers
 *.md
+web/node_modules
+web/dist
+src/CourtModerator.Api/wwwroot/app

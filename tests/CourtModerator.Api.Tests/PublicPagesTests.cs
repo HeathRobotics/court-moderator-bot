@@ -1,3 +1,6 @@
+using System.IO;
+using Microsoft.AspNetCore.Hosting;
+
 namespace CourtModerator.Api.Tests;
 
 /// <summary>
@@ -55,6 +58,42 @@ public class PublicPagesTests
     }
 
     [Fact]
+    public async Task SignupPostsToTheApi()
+    {
+        var html = await GetHtmlAsync("/signup");
+
+        Assert.Contains("/api/auth/code", html);
+        Assert.Contains("/api/auth/verify", html);
+    }
+
+    [Fact]
+    public async Task SignupLinksToSignIn()
+    {
+        var html = await GetHtmlAsync("/signup");
+
+        Assert.Contains("Already signed up?", html);
+        Assert.Contains("href=\"/app/signin\"", html);
+    }
+
+    [Fact]
+    public async Task SignupWarnsStopCoversAllCases()
+    {
+        var html = await GetHtmlAsync("/signup");
+
+        Assert.Contains("Replying STOP stops texts for all of your cases, because every case uses the same number.", html);
+    }
+
+    [Fact]
+    public async Task SignupOffersResendBackAndGuardsTheRedirect()
+    {
+        var html = await GetHtmlAsync("/signup");
+
+        Assert.Contains("Resend code", html);
+        Assert.Contains("Use a different number", html);
+        Assert.Contains(@"/^\/app\/(?![\/\\])/", html);
+    }
+
+    [Fact]
     public async Task HomePageLinksEveryPublicPage()
     {
         var html = await GetHtmlAsync("/");
@@ -101,5 +140,41 @@ public class PublicPagesTests
         var client = new WebApplicationFactory<Program>().CreateClient();
         var response = await client.GetAsync("/no-such-page");
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+    }
+
+    [Fact]
+    public async Task AppRoutesFallBackToTheSpaShell()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "cm-web-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(Path.Combine(root, "app", "assets"));
+        await File.WriteAllTextAsync(Path.Combine(root, "app", "index.html"), "<!doctype html><title>shell</title>");
+        await File.WriteAllTextAsync(Path.Combine(root, "app", "assets", "index-abc.js"), "console.log(1)");
+        try
+        {
+            var client = new WebApplicationFactory<Program>()
+                .WithWebHostBuilder(b => b.UseEnvironment("Testing").UseSetting(WebHostDefaults.WebRootKey, root))
+                .CreateClient();
+
+            foreach (var path in new[] { "/app", "/app/", "/app/signin", "/app/cases/42", "/app/admin/invitations" })
+            {
+                var response = await client.GetAsync(path);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                Assert.Contains("<title>shell</title>", await response.Content.ReadAsStringAsync());
+            }
+
+            var asset = await client.GetAsync("/app/assets/index-abc.js");
+            Assert.Equal(HttpStatusCode.OK, asset.StatusCode);
+            Assert.Equal("console.log(1)", await asset.Content.ReadAsStringAsync());
+
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/app/assets/missing.js")).StatusCode);
+            Assert.NotEqual("<!doctype html><title>shell</title>",
+                await (await client.GetAsync("/api/nope")).Content.ReadAsStringAsync());
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/api/nope")).StatusCode);
+            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync("/appendix")).StatusCode);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
     }
 }

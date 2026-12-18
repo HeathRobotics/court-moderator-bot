@@ -44,6 +44,8 @@ public sealed class CaseMembershipTests : IDisposable
         _connection.Dispose();
     }
 
+    private static JoinConsent Consent(string method) => new(method, null, SendOptInConfirmation: true);
+
     private async Task<string> InvitationAsync(TimeSpan? lifetime = null, bool used = false)
     {
         var code = CodeGenerator.Invitation();
@@ -113,7 +115,7 @@ public sealed class CaseMembershipTests : IDisposable
     {
         var created = await _membership.CreateAsync(_inviter, "Dana", await InvitationAsync(), default);
 
-        var result = await _membership.JoinAsync(_joiner, created.JoinCode, "sms-join", default);
+        var result = await _membership.JoinAsync(_joiner, created.JoinCode, Consent("sms-join"), default);
 
         Assert.Equal(JoinOutcome.Joined, result.Outcome);
         var @case = await _db.Cases.Include(c => c.Parties).SingleAsync(c => c.Id == created.Case.Id);
@@ -127,7 +129,7 @@ public sealed class CaseMembershipTests : IDisposable
         Assert.Contains(await _db.AuditEntries.ToListAsync(), e => e.EventType == "case.joined");
 
         // The code is single use.
-        var again = await _membership.JoinAsync(_joiner, created.JoinCode, "sms-join", default);
+        var again = await _membership.JoinAsync(_joiner, created.JoinCode, Consent("sms-join"), default);
         Assert.NotEqual(JoinOutcome.Joined, again.Outcome);
     }
 
@@ -136,7 +138,7 @@ public sealed class CaseMembershipTests : IDisposable
     {
         var created = await _membership.CreateAsync(_inviter, "Dana", await InvitationAsync(), default);
 
-        var result = await _membership.JoinAsync(_inviter, created.JoinCode, "sms-join", default);
+        var result = await _membership.JoinAsync(_inviter, created.JoinCode, Consent("sms-join"), default);
 
         Assert.Equal(JoinOutcome.AlreadyInCase, result.Outcome);
         Assert.Equal(CaseStatus.Pending, (await _db.Cases.FindAsync(created.Case.Id))!.Status);
@@ -152,8 +154,8 @@ public sealed class CaseMembershipTests : IDisposable
 
         Assert.NotEqual(created.JoinCode, fresh);
         Assert.NotNull((await _db.JoinCodes.FindAsync(created.JoinCode))!.RevokedAt);
-        Assert.Equal(JoinOutcome.InvalidCode, (await _membership.JoinAsync(_joiner, created.JoinCode, "web", default)).Outcome);
-        Assert.Equal(JoinOutcome.Joined, (await _membership.JoinAsync(_joiner, fresh, "web", default)).Outcome);
+        Assert.Equal(JoinOutcome.InvalidCode, (await _membership.JoinAsync(_joiner, created.JoinCode, Consent("web"), default)).Outcome);
+        Assert.Equal(JoinOutcome.Joined, (await _membership.JoinAsync(_joiner, fresh, Consent("web"), default)).Outcome);
     }
 
     [Fact]
@@ -163,7 +165,7 @@ public sealed class CaseMembershipTests : IDisposable
         (await _db.JoinCodes.FindAsync(created.JoinCode))!.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
         await _db.SaveChangesAsync();
 
-        Assert.Equal(JoinOutcome.InvalidCode, (await _membership.JoinAsync(_joiner, created.JoinCode, "web", default)).Outcome);
+        Assert.Equal(JoinOutcome.InvalidCode, (await _membership.JoinAsync(_joiner, created.JoinCode, Consent("web"), default)).Outcome);
     }
 
     [Fact]
@@ -172,7 +174,7 @@ public sealed class CaseMembershipTests : IDisposable
         var created = await _membership.CreateAsync(_inviter, "Dana", await InvitationAsync(), default);
         await Assert.ThrowsAsync<InvalidOperationException>(() => _membership.RegenerateJoinCodeAsync(created.Case, _joiner, default));
 
-        await _membership.JoinAsync(_joiner, created.JoinCode, "sms-join", default);
+        await _membership.JoinAsync(_joiner, created.JoinCode, Consent("sms-join"), default);
         await Assert.ThrowsAsync<InvalidOperationException>(() => _membership.RegenerateJoinCodeAsync(created.Case, _inviter, default));
     }
 
@@ -195,7 +197,7 @@ public sealed class CaseMembershipTests : IDisposable
     {
         var created = await _membership.CreateAsync(_inviter, "Dana", await InvitationAsync(), default);
 
-        await _membership.JoinAsync(_joiner, created.JoinCode, "web", default);
+        await _membership.JoinAsync(_joiner, created.JoinCode, Consent("web"), default);
 
         var joined = await _db.AuditEntries.SingleAsync(e => e.EventType == "case.joined");
         using var payload = System.Text.Json.JsonDocument.Parse(joined.PayloadJson);
@@ -216,11 +218,11 @@ public sealed class CaseMembershipTests : IDisposable
         {
             other.Users.Add(rival);
             await other.SaveChangesAsync();
-            Assert.Equal(JoinOutcome.Joined, (await MembershipOn(other).JoinAsync(rival, created.JoinCode, "web", default)).Outcome);
+            Assert.Equal(JoinOutcome.Joined, (await MembershipOn(other).JoinAsync(rival, created.JoinCode, Consent("web"), default)).Outcome);
         }
         var sentBefore = _sms.Sent.Count;
 
-        var result = await _membership.JoinAsync(_joiner, created.JoinCode, "sms-join", default);
+        var result = await _membership.JoinAsync(_joiner, created.JoinCode, Consent("sms-join"), default);
 
         Assert.Equal(JoinOutcome.InvalidCode, result.Outcome);
         Assert.Equal(sentBefore, _sms.Sent.Count);
@@ -246,7 +248,7 @@ public sealed class CaseMembershipTests : IDisposable
                 .ExecuteUpdateAsync(s => s.SetProperty(p => p.UserId, rival.Id).SetProperty(p => p.PhoneE164, rival.PhoneE164));
         }
 
-        var result = await _membership.JoinAsync(_joiner, created.JoinCode, "sms-join", default);
+        var result = await _membership.JoinAsync(_joiner, created.JoinCode, Consent("sms-join"), default);
 
         Assert.Equal(JoinOutcome.InvalidCode, result.Outcome);
         Assert.Empty(_sms.Sent);
@@ -254,6 +256,88 @@ public sealed class CaseMembershipTests : IDisposable
         Assert.Null((await check.JoinCodes.SingleAsync(c => c.Code == created.JoinCode)).UsedAt); // no half-claim
         Assert.Equal(rival.Id, (await check.Parties.SingleAsync(p => p.CaseId == created.Case.Id && p.Role == PartyRole.Invitee)).UserId);
         Assert.Empty(await check.AuditEntries.Where(e => e.EventType == "case.joined").ToListAsync());
+    }
+
+    [Fact]
+    public async Task JoinCanLeaveTheOptInConfirmationToTheCaller()
+    {
+        var created = await _membership.CreateAsync(_inviter, "Dana", await InvitationAsync(), default);
+
+        var result = await _membership.JoinAsync(_joiner, created.JoinCode, new JoinConsent("web", null, SendOptInConfirmation: false), default);
+
+        Assert.Equal(JoinOutcome.Joined, result.Outcome);
+        Assert.DoesNotContain(_sms.Sent, s => s.Body == SmsCopy.OptInConfirmation);
+        Assert.Contains(_sms.Sent, s => s.To == _inviter.PhoneE164);
+    }
+
+    [Fact]
+    public async Task CaseCreatedFloorEventCarriesTheInvitersLatestConsent()
+    {
+        var older = new ConsentRecord
+        {
+            Id = Guid.NewGuid(), UserId = _inviter.Id, Method = "sms-join", ConsentTextVersion = "old",
+            At = DateTimeOffset.UtcNow.AddDays(-3),
+        };
+        var latest = new ConsentRecord
+        {
+            Id = Guid.NewGuid(), UserId = _inviter.Id, Method = "web", ConsentTextVersion = CourtModerator.Api.Auth.ConsentText.Version,
+            At = DateTimeOffset.UtcNow.AddMinutes(-5),
+        };
+        _db.ConsentRecords.AddRange(latest, older);
+        await _db.SaveChangesAsync();
+
+        var created = await _membership.CreateAsync(_inviter, "Dana", await InvitationAsync(), default);
+
+        var entry = await _db.AuditEntries.SingleAsync(e => e.CaseId == created.Case.Id && e.EventType == "case.created");
+        using var payload = System.Text.Json.JsonDocument.Parse(entry.PayloadJson);
+        var consent = payload.RootElement.GetProperty("inviterConsent");
+        Assert.Equal(latest.Id, consent.GetProperty("consentRecordId").GetGuid());
+        Assert.Equal("web", consent.GetProperty("method").GetString());
+        Assert.Equal(CourtModerator.Api.Auth.ConsentText.Version, consent.GetProperty("consentTextVersion").GetString());
+        Assert.Equal(latest.At, consent.GetProperty("at").GetDateTimeOffset());
+    }
+
+    [Fact]
+    public async Task CaseJoinedFloorEventNamesTheConsentRecord()
+    {
+        var created = await _membership.CreateAsync(_inviter, "Dana", await InvitationAsync(), default);
+        var recordId = Guid.NewGuid();
+
+        await _membership.JoinAsync(_joiner, created.JoinCode, new JoinConsent("web", recordId, SendOptInConfirmation: true), default);
+
+        var joined = await _db.AuditEntries.SingleAsync(e => e.EventType == "case.joined");
+        using var payload = System.Text.Json.JsonDocument.Parse(joined.PayloadJson);
+        Assert.Equal(recordId, payload.RootElement.GetProperty("consentRecordId").GetGuid());
+    }
+
+    [Fact]
+    public async Task InvitationClaimedByAConcurrentCreateLeavesNoSecondCase()
+    {
+        var invitation = await InvitationAsync();
+        var hook = new CommandHookInterceptor();
+        await using var db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(_connection).AddInterceptors(hook).Options);
+        // Another create claims the same invitation after this one's in-memory check, before its claim.
+        hook.Arm("UPDATE \"InvitationCodes\"", async command =>
+        {
+            await using var race = command.Connection!.CreateCommand();
+            race.Transaction = command.Transaction;
+            race.CommandText = "UPDATE \"InvitationCodes\" SET \"UsedAt\" = $at WHERE \"Code\" = $code";
+            race.Parameters.Add(new SqliteParameter("$at", DateTimeOffset.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFFzzz")));
+            race.Parameters.Add(new SqliteParameter("$code", invitation));
+            Assert.Equal(1, await race.ExecuteNonQueryAsync());
+        });
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => MembershipOn(db).CreateAsync(_inviter, "Dana", invitation, default));
+
+        Assert.True(hook.Fired);
+        Assert.Equal("invalid invitation", ex.Message);
+        await using var check = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(_connection).Options);
+        Assert.Empty(await check.Cases.ToListAsync());
+        Assert.Empty(await check.Parties.ToListAsync());
+        Assert.Empty(await check.JoinCodes.ToListAsync());
+        Assert.Empty(await check.AuditEntries.ToListAsync());
     }
 
     [Fact]

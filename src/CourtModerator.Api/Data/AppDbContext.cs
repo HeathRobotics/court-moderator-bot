@@ -150,6 +150,7 @@ public class AppDbContext : DbContext, Microsoft.AspNetCore.DataProtection.Entit
             e.HasKey(a => a.Id);
             e.HasIndex(a => new { a.PhoneE164, a.At });
             e.HasIndex(a => new { a.ClientIp, a.At });
+            e.HasIndex(a => new { a.UserId, a.At });
         });
     }
 }
