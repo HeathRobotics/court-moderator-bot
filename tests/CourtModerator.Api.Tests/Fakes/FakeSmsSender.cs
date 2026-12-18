@@ -17,6 +17,13 @@ public sealed class FakeSmsSender : ISmsSender
     /// <summary>Recipients of RelayAsync calls (delivery-tracked sends) only.</summary>
     public IReadOnlyList<string> RelayedTo => _relayedTo;
 
+    /// <summary>Recipients of SendTrackedAsync calls (delivery-tracked notices, e.g. auto-answers).</summary>
+    public IReadOnlyList<string> TrackedTo => _trackedTo;
+    private readonly List<string> _trackedTo = [];
+
+    /// <summary>The provider SID returned by the most recent tracked notice.</summary>
+    public string? LastTrackedSid { get; private set; }
+
     /// <summary>The provider SID returned by the most recent relay.</summary>
     public string? LastRelaySid { get; private set; }
 
@@ -44,6 +51,14 @@ public sealed class FakeSmsSender : ISmsSender
         var sid = await SendAsync(fromE164, toE164, body, ct);
         _relayedTo.Add(toE164);
         LastRelaySid = sid;
+        return sid;
+    }
+
+    public async Task<string?> SendTrackedAsync(string fromE164, string toE164, string body, CancellationToken ct)
+    {
+        var sid = await SendAsync(fromE164, toE164, body, ct);
+        _trackedTo.Add(toE164);
+        LastTrackedSid = sid;
         return sid;
     }
 }

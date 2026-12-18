@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261218074950_AddFactRetryBackoff";
+    public override string LastMigrationId => "20261218155840_AddAutoAnswerSid";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -294,6 +294,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("AutoAnswerFactIds")
                     .HasColumnType("nvarchar(max)");
 
+                b.Property<string>("AutoAnswerSid")
+                    .HasColumnType("nvarchar(450)");
+
                 b.Property<string>("AutoAnswerSource")
                     .HasColumnType("nvarchar(max)");
 
@@ -360,6 +363,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("uniqueidentifier");
 
                 b.HasKey("Id");
+
+                b.HasIndex("AutoAnswerSid")
+                    .IsUnique()
+                    .HasFilter("[AutoAnswerSid] IS NOT NULL");
 
                 b.HasIndex("CaseId");
 

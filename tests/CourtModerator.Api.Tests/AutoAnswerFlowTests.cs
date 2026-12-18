@@ -259,6 +259,81 @@ public sealed class AutoAnswerFlowTests : IDisposable
     }
 
     [Fact]
+    public async Task AnswerToAskerIsDeliveryTracked()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        Assert.Equal([ToddPhone], _sms.TrackedTo);
+        Assert.Empty(_sms.RelayedTo);
+        var m = await Reload(q.Id);
+        Assert.Equal(DeliveryState.AutoAnswered, m.DeliveryState);
+        Assert.Equal(_sms.LastTrackedSid, m.AutoAnswerSid);
+    }
+
+    [Fact]
+    public async Task UndeliveredAnswerRelaysQuestion()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+        var applier = Applier(Moderator(question: WorkThursday));
+        await applier.ApplyAsync(q.Id, CancellationToken.None);
+        _db.ChangeTracker.Clear();
+
+        await applier.RelayUndeliveredAnswerAsync(q.Id, "undelivered", 30003, CancellationToken.None);
+
+        var m = await Reload(q.Id);
+        Assert.Equal(DeliveryState.Delivered, m.DeliveryState);
+        Assert.Null(m.AutoAnswerText);
+        Assert.Null(m.AutoAnswerFactIds);
+        Assert.Null(m.AutoAnswerSource);
+        Assert.Equal(_sms.LastRelaySid, m.RelayMessageSid);
+        Assert.Equal([StephaniePhone], _sms.RelayedTo);
+        var floor = await Floor();
+        Assert.Equal(["question.auto-answered", "question.auto-answer-failed", "message.delivered"],
+            floor.Select(e => e.EventType));
+        using var doc = JsonDocument.Parse(floor[1].PayloadJson);
+        Assert.Equal("asker_sms_undelivered", doc.RootElement.GetProperty("reason").GetString());
+        Assert.Equal("undelivered", doc.RootElement.GetProperty("carrierStatus").GetString());
+        Assert.Equal(30003, doc.RootElement.GetProperty("errorCode").GetInt32());
+        Assert.Equal(Answer, doc.RootElement.GetProperty("answer").GetString());
+    }
+
+    [Fact]
+    public async Task RepeatedUndeliveredReportRelaysOnce()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+        var applier = Applier(Moderator(question: WorkThursday));
+        await applier.ApplyAsync(q.Id, CancellationToken.None);
+        _db.ChangeTracker.Clear();
+
+        await applier.RelayUndeliveredAnswerAsync(q.Id, "failed", null, CancellationToken.None);
+        _db.ChangeTracker.Clear();
+        await applier.RelayUndeliveredAnswerAsync(q.Id, "failed", null, CancellationToken.None);
+
+        Assert.Equal([StephaniePhone], _sms.RelayedTo);
+        Assert.Single(await Floor(), e => e.EventType == "question.auto-answer-failed");
+    }
+
+    [Fact]
+    public async Task UndeliveredReportForRelayedQuestionIsIgnored()
+    {
+        var q = AddMessage("Are you working Thursday?", _toddId, _stephanieId, AskedAt, DeliveryState.Delivered);
+
+        await Applier(Moderator()).RelayUndeliveredAnswerAsync(q.Id, "undelivered", null, CancellationToken.None);
+
+        Assert.Empty(_sms.Sent);
+        Assert.Empty(await Floor());
+        Assert.Equal(DeliveryState.Delivered, (await Reload(q.Id)).DeliveryState);
+    }
+
+    [Fact]
     public async Task AskerWithPausedTextsGetsQuestionRelayed()
     {
         _db.RoutingLog.Add(new RoutingLogEntry { UserId = _toddUserId, EventType = "command.stop", At = AskedAt.AddDays(-1) });

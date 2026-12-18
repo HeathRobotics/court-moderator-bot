@@ -42,6 +42,11 @@ public class Message
     public string? AutoAnswerFactIds { get; set; }
     /// <summary>Where the auto-answer came from, as shown with it, e.g. "(from Stephanie's message on Dec 10)".</summary>
     public string? AutoAnswerSource { get; set; }
+    /// <summary>
+    /// Provider SID of the text that gave the asker the auto-answer. Its delivery status is reported to
+    /// POST /sms/status; if the carrier rejects it, the question is relayed instead.
+    /// </summary>
+    public string? AutoAnswerSid { get; set; }
 
     public Case? Case { get; set; }
     public Party? FromParty { get; set; }

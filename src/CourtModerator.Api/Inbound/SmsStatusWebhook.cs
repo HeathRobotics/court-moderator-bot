@@ -13,9 +13,11 @@ namespace CourtModerator.Api.Inbound;
 
 /// <summary>
 /// Handles POST /sms/status — Twilio's delivery-status callback for the texts that relay a
-/// message to the other parent (requested per send by TwilioSmsSender). Only the carrier's final
-/// verdict is recorded: on the message, and as a message.carrier_status floor event, so the
-/// evidence shows whether the other parent's phone actually received it.
+/// message to the other parent, and for auto-answer texts to the asker (requested per send by
+/// TwilioSmsSender). Only the carrier's final verdict is acted on. For a relay it is recorded on the
+/// message and as a message.carrier_status floor event, so the evidence shows whether the other
+/// parent's phone actually received it. For an auto-answer the carrier rejected, the question is
+/// relayed instead (DecisionApplier.RelayUndeliveredAnswerAsync).
 /// </summary>
 public static class SmsStatusWebhook
 {
@@ -33,6 +35,7 @@ public static class SmsStatusWebhook
         AppDbContext db,
         IAuditLog auditLog,
         ISmsSender smsSender,
+        DecisionApplier applier,
         IConfiguration config,
         ILogger<Program> logger,
         CancellationToken ct)
@@ -46,9 +49,9 @@ public static class SmsStatusWebhook
         if (sid.Length == 0 || !TerminalStatuses.Contains(status))
             return Results.Ok();
 
-        // Only relays request this callback. Twilio can reject a text and call back before the
-        // worker has saved the relay's SID, so wait briefly for it to appear.
-        var message = await FindRelayAsync(db, sid, config.GetValue("Twilio:StatusMatchWaitMs", 5000), ct);
+        // Only relays and auto-answers request this callback. Twilio can reject a text and call back
+        // before the worker has saved its SID, so wait briefly for it to appear.
+        var (message, isAutoAnswer) = await FindOutboundAsync(db, sid, config.GetValue("Twilio:StatusMatchWaitMs", 5000), ct);
         if (message is null)
         {
             logger.LogWarning("Status {Status} for unknown outbound {Sid}; not recorded", status, sid);
@@ -57,6 +60,14 @@ public static class SmsStatusWebhook
 
         int? errorCode = int.TryParse(form.GetValueOrDefault("ErrorCode"), NumberStyles.None,
             CultureInfo.InvariantCulture, out var code) ? code : null;
+
+        if (isAutoAnswer)
+        {
+            // The asker got the answer: nothing to do. Otherwise relay the question after all.
+            if (status != "delivered")
+                await applier.RelayUndeliveredAnswerAsync(message.Id, status, errorCode, ct);
+            return Results.Ok();
+        }
 
         // Twilio may repeat a callback; record each verdict once.
         if (message.CarrierStatus == status && message.CarrierErrorCode == errorCode)
@@ -96,14 +107,20 @@ public static class SmsStatusWebhook
         return Results.Ok();
     }
 
-    private static async Task<Message?> FindRelayAsync(AppDbContext db, string sid, int maxWaitMs, CancellationToken ct)
+    private static async Task<(Message? Message, bool IsAutoAnswer)> FindOutboundAsync(
+        AppDbContext db, string sid, int maxWaitMs, CancellationToken ct)
     {
         const int pollMs = 250;
         for (var waited = 0; ; waited += pollMs)
         {
-            var message = await db.Messages.SingleOrDefaultAsync(m => m.RelayMessageSid == sid, ct);
-            if (message is not null || waited >= maxWaitMs)
-                return message;
+            var relay = await db.Messages.SingleOrDefaultAsync(m => m.RelayMessageSid == sid, ct);
+            if (relay is not null)
+                return (relay, false);
+            var answered = await db.Messages.AsNoTracking().SingleOrDefaultAsync(m => m.AutoAnswerSid == sid, ct);
+            if (answered is not null)
+                return (answered, true);
+            if (waited >= maxWaitMs)
+                return (null, false);
             await Task.Delay(pollMs, ct);
         }
     }
