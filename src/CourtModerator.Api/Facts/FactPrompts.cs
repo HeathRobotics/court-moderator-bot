@@ -57,16 +57,20 @@ public static class FactPrompts
           payment". Never add conclusions the message does not state.
 
         SUPERSEDE VS UNSETTLE
-        Current facts are listed with ids. Only ids from that list may be used.
-        - supersede_fact_ids: a fact you are recording now replaces an older current fact on the
-          same topic, same parent and an overlapping period ("I'm off Thursday" replaces "working
-          Thursday"). Only list facts the new fact fully replaces.
+        Current and unsettled facts are listed with ids. Only ids from those lists may be used.
+        - supersede_fact_ids: a fact you are recording now replaces an older current or unsettled
+          fact on the same topic, same parent and an overlapping period ("I'm off Thursday" replaces
+          "working Thursday"; a restatement replaces an unsettled fact). Only list facts the new fact
+          fully replaces. A fact about the recipient can be replaced only by an agreement on
+          custody_schedule, child_support or alimony, never by the sender's own statement.
         - A single-date exception to a recurring pattern is recorded as its own single-date fact and
           does NOT supersede the pattern: the pattern still answers the other dates.
         - unsettle_fact_ids: the sender says a fact they could change has changed or is cancelled but
           does not say precisely what replaces it ("the plan changed", "never mind, I swapped shifts",
-          "cancel that"). The fact is no longer answerable. Only unsettle a work_schedule fact that
-          belongs to the sender.
+          "cancel that"). The fact is no longer answerable. The sender may unsettle their own facts.
+          A fact about the recipient may be unsettled only when it is a custody arrangement; never
+          unsettle the recipient's work schedule, support or alimony facts, or a payment they claim
+          to have made ("that payment never came" changes nothing in the record).
         - If nothing changes, leave both lists empty.
 
         EXAMPLES (message sent Tuesday 2026-12-15; Alice is the sender, Bob the recipient)

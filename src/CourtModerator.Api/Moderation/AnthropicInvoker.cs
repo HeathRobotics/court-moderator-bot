@@ -78,7 +78,7 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
         InvokeToolAsync(RulingModel, RulingToolName, RulingToolDescription, RulingSchemaJson, systemPrompt, userText, ct);
 
     public async Task<string> InvokeToolAsync(string model, string toolName, string toolDescription, string schemaJson,
-        string systemPrompt, string userText, CancellationToken ct)
+        string systemPrompt, string userText, CancellationToken ct, int maxTokens = 1024)
     {
         var tool = BuildTool(toolName, toolDescription, schemaJson);
         var toolChoice = new ToolChoice(new ToolChoiceTool { Name = toolName });
@@ -93,7 +93,7 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
                     new MessageCreateParams
                     {
                         Model = model,
-                        MaxTokens = 1024,
+                        MaxTokens = maxTokens,
                         System = systemPrompt,
                         Messages = [new UserMessageParam(userText)],
                         Tools = [tool],
@@ -104,6 +104,10 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
                 // Guard against refusal stop reason
                 if (response.StopReason == StopReason.Refusal)
                     throw new InvalidOperationException("Anthropic refused to process the message.");
+
+                // A response cut off at the token limit may carry a partial tool input; never return it.
+                if (response.StopReason == StopReason.MaxTokens)
+                    throw new InvalidOperationException($"Anthropic response for '{toolName}' hit the {maxTokens}-token limit.");
 
                 foreach (var block in response.Content)
                 {

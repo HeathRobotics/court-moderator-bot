@@ -22,6 +22,8 @@ public sealed partial class FactExtractor
         "Record the facts this message establishes about child support, alimony, work schedules and custody schedules, and which existing facts it supersedes or unsettles.";
     private const int ContextMessages = 20;
     private const string DefaultTimeZone = "America/New_York";
+    /// <summary>Output budget for one extraction; a cut-off response throws rather than saving part of it.</summary>
+    internal const int MaxTokens = 4096;
 
     internal const string RecordFactsSchemaJson = """
         {
@@ -86,8 +88,8 @@ public sealed partial class FactExtractor
     public async Task ExtractAsync(Guid messageId, CancellationToken ct)
     {
         var message = await _db.Messages.SingleOrDefaultAsync(m => m.Id == messageId, ct);
-        if (message is null)
-            return;
+        if (message is null || message.FactsExtractedAt is not null)
+            return; // already done: a second run must never re-insert an older message's facts
 
         if (message.DeliveryState != DeliveryState.Delivered || string.IsNullOrWhiteSpace(message.FinalText))
         {
@@ -107,9 +109,15 @@ public sealed partial class FactExtractor
         }
 
         var zone = ResolveZone(@case.TimeZone);
-        var openFacts = await _db.CaseFacts
-            .Where(f => f.CaseId == message.CaseId && (f.State == FactStates.Current || f.State == FactStates.Unsettled))
-            .ToListAsync(ct);
+        // Only facts stated before this message: an older message (retried or extracted out of order)
+        // must never see, supersede or unsettle a newer fact. SQLite cannot compare DateTimeOffset,
+        // so the time filter runs in memory.
+        var openFacts = (await _db.CaseFacts
+                .Where(f => f.CaseId == message.CaseId && f.SourceMessageId != message.Id
+                            && (f.State == FactStates.Current || f.State == FactStates.Unsettled))
+                .ToListAsync(ct))
+            .Where(f => f.SourceSentAt <= message.CreatedAt)
+            .ToList();
 
         // SQLite cannot order or compare DateTimeOffset, so the window is chosen in memory.
         var context = (await _db.Messages.AsNoTracking()
@@ -125,7 +133,7 @@ public sealed partial class FactExtractor
 
         var userText = BuildUserText(@case, zone, message, sender, recipient, parties, openFacts, context);
         var json = await _invoker.InvokeToolAsync(_model, ToolName, ToolDescription, RecordFactsSchemaJson,
-            FactPrompts.ExtractionSystem, userText, ct);
+            FactPrompts.ExtractionSystem, userText, ct, MaxTokens);
 
         var output = Parse(json);
         var now = _time.GetUtcNow();
@@ -155,8 +163,7 @@ public sealed partial class FactExtractor
         {
             if (!Guid.TryParse(raw, out var id) || !open.TryGetValue(id, out var old) || superseded.Contains(id))
                 continue;
-            var replacement = newFacts.FirstOrDefault(n => n.Topic == old.Topic
-                && (old.Topic != FactTopics.WorkSchedule || n.SubjectPartyId == old.SubjectPartyId));
+            var replacement = newFacts.FirstOrDefault(n => CanSupersede(n, old, sender));
             if (replacement is null)
             {
                 _logger.LogInformation("Ignored supersede of fact {FactId} for message {MessageId}: no matching new fact.", id, message.Id);
@@ -171,9 +178,10 @@ public sealed partial class FactExtractor
         {
             if (!Guid.TryParse(raw, out var id) || !open.TryGetValue(id, out var old) || superseded.Contains(id))
                 continue;
-            if (old.Topic == FactTopics.WorkSchedule && old.SubjectPartyId != sender.Id)
+            if (!CanUnsettle(old, sender))
             {
-                _logger.LogInformation("Ignored unsettle of fact {FactId} for message {MessageId}: another party's work schedule.", id, message.Id);
+                _logger.LogInformation("Ignored unsettle of fact {FactId} for message {MessageId}: {Topic} {Kind} fact of the other party.",
+                    id, message.Id, old.Topic, old.Kind);
                 continue;
             }
             old.State = FactStates.Unsettled;
@@ -183,6 +191,30 @@ public sealed partial class FactExtractor
         message.FactsExtractedAt = now;
         await _db.SaveChangesAsync(ct);
     }
+
+    /// <summary>
+    /// The sender's own facts can be replaced by any new fact on the same topic (for work_schedule,
+    /// only by one about the sender). A fact about the other parent can be replaced only by an
+    /// agreement on the same custody/support topic: what one parent says about the other never
+    /// changes a fact.
+    /// </summary>
+    private static bool CanSupersede(CaseFact replacement, CaseFact old, Party sender)
+    {
+        if (replacement.Topic != old.Topic)
+            return false;
+        if (old.SubjectPartyId == sender.Id)
+            return old.Topic != FactTopics.WorkSchedule || replacement.SubjectPartyId == sender.Id;
+        return replacement.Kind == FactKinds.Agreement && FactTopics.AgreementTopics.Contains(old.Topic);
+    }
+
+    /// <summary>
+    /// The sender may unsettle their own facts. A fact about the other parent may be unsettled only
+    /// when it is a custody arrangement (a shared plan either parent can call off), never a claim:
+    /// a payment someone says they made belongs to them alone.
+    /// </summary>
+    private static bool CanUnsettle(CaseFact old, Party sender) =>
+        old.SubjectPartyId == sender.Id
+        || (old.Topic == FactTopics.CustodySchedule && old.Kind != FactKinds.Claim);
 
     private async Task MarkExtractedAsync(Message message, CancellationToken ct)
     {
@@ -261,17 +293,17 @@ public sealed partial class FactExtractor
     {
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
+        // The schema is strict: a missing top-level array means malformed or truncated output.
+        // Throw so the attempt is retried, rather than saving new facts without their supersedes.
+        var arr = RequiredArray(root, "new_facts");
         var facts = new List<RawFact>();
-        if (root.TryGetProperty("new_facts", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        foreach (var e in arr.EnumerateArray())
         {
-            foreach (var e in arr.EnumerateArray())
-            {
-                if (e.ValueKind != JsonValueKind.Object) continue;
-                facts.Add(new RawFact(Str(e, "topic"), Str(e, "subject"), Str(e, "kind"), Str(e, "from"), Str(e, "to"),
-                    Str(e, "recurrence"), Str(e, "time_range"), Str(e, "details"),
-                    e.TryGetProperty("amount", out var a) && a.ValueKind == JsonValueKind.Number && a.TryGetDecimal(out var d) ? d : null,
-                    Str(e, "currency")));
-            }
+            if (e.ValueKind != JsonValueKind.Object) continue;
+            facts.Add(new RawFact(Str(e, "topic"), Str(e, "subject"), Str(e, "kind"), Str(e, "from"), Str(e, "to"),
+                Str(e, "recurrence"), Str(e, "time_range"), Str(e, "details"),
+                e.TryGetProperty("amount", out var a) && a.ValueKind == JsonValueKind.Number && a.TryGetDecimal(out var d) ? d : null,
+                Str(e, "currency")));
         }
         return new RawOutput(facts, Ids(root, "supersede_fact_ids"), Ids(root, "unsettle_fact_ids"));
 
@@ -279,9 +311,13 @@ public sealed partial class FactExtractor
             e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
         static List<string> Ids(JsonElement root, string name) =>
-            root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array
-                ? v.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList()
-                : [];
+            RequiredArray(root, name).EnumerateArray()
+                .Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList();
+
+        static JsonElement RequiredArray(JsonElement root, string name) =>
+            root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array
+                ? v
+                : throw new InvalidOperationException($"{ToolName} output is missing the '{name}' array.");
     }
 
     [GeneratedRegex(@"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-4]):[0-5]\d$")]

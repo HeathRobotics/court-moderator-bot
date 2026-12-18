@@ -8,7 +8,7 @@ namespace CourtModerator.Api.Tests.Fakes;
 /// </summary>
 public sealed class FakeAnthropicInvoker : IAnthropicInvoker
 {
-    public sealed record Call(string Model, string ToolName, string SystemPrompt, string UserText);
+    public sealed record Call(string Model, string ToolName, string SystemPrompt, string UserText, int MaxTokens = 1024);
 
     private readonly string? _cannedJson;
     private readonly Exception? _exception;
@@ -48,9 +48,9 @@ public sealed class FakeAnthropicInvoker : IAnthropicInvoker
     }
 
     public Task<string> InvokeToolAsync(string model, string toolName, string toolDescription, string schemaJson,
-        string systemPrompt, string userText, CancellationToken ct)
+        string systemPrompt, string userText, CancellationToken ct, int maxTokens = 1024)
     {
-        Calls.Add(new Call(model, toolName, systemPrompt, userText));
+        Calls.Add(new Call(model, toolName, systemPrompt, userText, maxTokens));
 
         if (_exception is not null)
             throw _exception;
