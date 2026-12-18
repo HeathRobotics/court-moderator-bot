@@ -195,17 +195,27 @@ public sealed class InboundFlow(
 
         var now = clock.GetUtcNow();
         var due = false;
+        var firstReply = false;
         if (!string.IsNullOrWhiteSpace(text.From))
         {
             var reply = await db.UnknownSenderReplies.FindAsync([text.From], ct);
             due = reply is null || now - reply.LastRepliedAt >= UnknownSenderReplyInterval;
+            firstReply = reply is null;
             if (reply is null)
                 db.UnknownSenderReplies.Add(new UnknownSenderReply { PhoneE164 = text.From, LastRepliedAt = now });
             else if (due)
                 reply.LastRepliedAt = now;
         }
 
-        if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct)) return;
+        // Two first texts from one phone arriving together both try to add the reply row; the
+        // loser's key conflict means the other request is replying, so no reply is due here.
+        if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct,
+                alreadyDone: firstReply ? () => db.UnknownSenderReplies.AnyAsync(r => r.PhoneE164 == text.From, ct) : null))
+        {
+            if (firstReply)
+                await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct); // claim the Sid alone (false if a retry already did)
+            return;
+        }
 
         if (due)
             await NotifyAsync(text, SmsCopy.UnknownSender, ct);
@@ -233,6 +243,8 @@ public sealed class InboundFlow(
             .ToList();
 
         var now = clock.GetUtcNow();
+        // Never text a number that is opting out; expiries and abandonments are then only logged.
+        var silent = CommandParser.IsOptOut(text.Body);
         (PendingRouting, IReadOnlyList<CaseOption>)? open = null;
         var justExpired = new List<IReadOnlyList<CaseOption>>();
         foreach (var held in unresolved)
@@ -243,10 +255,9 @@ public sealed class InboundFlow(
             // with the options, so the question cannot be answered safely: it expires.
             if (held.ExpiresAt <= now || options.Count == 0 || options.Count < stored.Count)
             {
-                held.ResolvedAt = now;
-                held.Resolution = "expired";
-                // Never text a number that is opting out; the expiry is only logged.
-                var silent = CommandParser.IsOptOut(text.Body);
+                // Another request resolved it first: it already handled the question.
+                if (!await PendingRoutingResolution.TryResolveAsync(db, held, "expired", now, null, ct))
+                    continue;
                 await RoutingLog.AppendAsync(db, clock, user.Id, "routing.expired",
                     new { pendingRoutingId = held.Id, heldMessageSid = held.MessageSid, MessageSid = text.MessageSid, notified = !silent }, ct);
                 if (!silent)
@@ -257,11 +268,15 @@ public sealed class InboundFlow(
 
             if (open is { } older)
             {
-                // Only one open question per user; a concurrent duplicate keeps the newest.
-                older.Item1.ResolvedAt = now;
-                older.Item1.Resolution = "abandoned";
-                await RoutingLog.AppendAsync(db, clock, user.Id, "routing.abandoned",
-                    new { pendingRoutingId = older.Item1.Id, supersededByPendingRoutingId = held.Id }, ct);
+                // Only one open question per user; a concurrent duplicate keeps the newest. The
+                // older held text is not sent, so its sender is told (once per abandoned text).
+                if (await PendingRoutingResolution.TryResolveAsync(db, older.Item1, "abandoned", now, null, ct))
+                {
+                    await RoutingLog.AppendAsync(db, clock, user.Id, "routing.abandoned",
+                        new { pendingRoutingId = older.Item1.Id, supersededByPendingRoutingId = held.Id, MessageSid = text.MessageSid, notified = !silent }, ct);
+                    if (!silent)
+                        await NotifyAsync(text, SmsCopy.RoutingAbandoned, ct);
+                }
             }
             open = (held, options);
         }
@@ -327,12 +342,23 @@ public sealed class InboundFlow(
         if (choice is not null)
         {
             var (@case, from, to) = await _router.LoadRouteAsync(db, choice.CaseId, user.Id, ct);
-            var message = NewMessage(@case, from, to, held.Body, held.MessageSid, held.ReceivedAt, "question");
-            held.ResolvedAt = now;
-            held.Resolution = "routed";
-            held.RoutedCaseId = @case.Id;
-
             var offer = await PendingRephrase.FindForUserAsync(db, user.Id, ct);
+
+            // The question is resolved, the Message added and the answer's Sid claimed in one
+            // transaction: a half-done route (question resolved, text never relayed) cannot persist.
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            if (!await PendingRoutingResolution.TryResolveAsync(db, held, "routed", now, @case.Id, ct))
+            {
+                // A racing answer or a newer text resolved the question first and already handled
+                // the held text: nothing is relayed and no notice is sent.
+                await tx.RollbackAsync(ct);
+                if (!await SaveClaimingSidAsync(text.MessageSid, Guid.Empty, ct)) return true;
+                await RoutingLog.AppendAsync(db, clock, user.Id, "routing.already-resolved",
+                    new { pendingRoutingId = held.Id, MessageSid = text.MessageSid }, ct);
+                return true;
+            }
+
+            var message = NewMessage(@case, from, to, held.Body, held.MessageSid, held.ReceivedAt, "question");
             if (offer is not null) offer.RephraseResolvedAt = now;
             db.Messages.Add(message);
 
@@ -344,8 +370,9 @@ public sealed class InboundFlow(
                         ? db.Messages.AnyAsync(m => m.ProviderMessageSid == heldSid, ct)
                         : Task.FromResult(false)))
             {
-                return true;
+                return true; // disposing the transaction rolls back the resolution
             }
+            await tx.CommitAsync(ct);
 
             await RoutingLog.AppendAsync(db, clock, user.Id, "routing.answered",
                 new { pendingRoutingId = held.Id, caseId = @case.Id, messageId = message.Id, MessageSid = text.MessageSid }, ct);
@@ -368,11 +395,14 @@ public sealed class InboundFlow(
             return true;
         }
 
-        held.ResolvedAt = now;
-        held.Resolution = "abandoned";
-        await RoutingLog.AppendAsync(db, clock, user.Id, "routing.abandoned",
-            new { pendingRoutingId = held.Id, MessageSid = text.MessageSid }, ct);
-        await NotifyAsync(text, SmsCopy.RoutingAbandoned, ct);
+        // If another request resolved the question first (e.g. a racing answer routed it), the
+        // held text was handled there: no notice. Either way this text is handled as a new one.
+        if (await PendingRoutingResolution.TryResolveAsync(db, held, "abandoned", now, null, ct))
+        {
+            await RoutingLog.AppendAsync(db, clock, user.Id, "routing.abandoned",
+                new { pendingRoutingId = held.Id, MessageSid = text.MessageSid }, ct);
+            await NotifyAsync(text, SmsCopy.RoutingAbandoned, ct);
+        }
         return false;
     }
 
