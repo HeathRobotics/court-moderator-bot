@@ -9,5 +9,7 @@ public class Case
     public string ShortId { get; set; } = string.Empty;
     public Guid? CreatedByUserId { get; set; }
     public List<Party> Parties { get; set; } = new();
+    /// <summary>IANA zone used to resolve relative dates and show dates for this case.</summary>
+    public string TimeZone { get; set; } = "America/New_York";
     public CaseNumber? Number { get; set; }
 }

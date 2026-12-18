@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261218030716_AddJoinAttemptUser";
+    public override string LastMigrationId => "20261218031257_AddCaseFacts";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -48,6 +48,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("nvarchar(max)");
 
+                b.Property<string>("TimeZone")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
                 b.HasKey("Id");
 
                 b.HasIndex("ShortId")
@@ -55,6 +59,77 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasFilter("[Status] <> 'Closed'");
 
                 b.ToTable("Cases");
+            });
+
+        modelBuilder.Entity("CourtModerator.Api.Domain.CaseFact", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<decimal?>("Amount")
+                    .HasPrecision(18, 2)
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<Guid>("CaseId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("Currency")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("Details")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTimeOffset>("ExtractedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<DateOnly?>("From")
+                    .HasColumnType("date");
+
+                b.Property<string>("Kind")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("ModelId")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("Recurrence")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<Guid>("SourceMessageId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<DateTimeOffset>("SourceSentAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<string>("State")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<Guid>("SubjectPartyId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<Guid?>("SupersededByFactId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("TimeRange")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateOnly?>("To")
+                    .HasColumnType("date");
+
+                b.Property<string>("Topic")
+                    .IsRequired()
+                    .HasMaxLength(32)
+                    .HasColumnType("nvarchar(32)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("CaseId", "Topic", "SubjectPartyId", "State");
+
+                b.ToTable("CaseFacts");
             });
 
         modelBuilder.Entity("CourtModerator.Api.Domain.CaseNumber", b =>
@@ -213,6 +288,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("nvarchar(max)");
 
+                b.Property<string>("AutoAnswerFactIds")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("AutoAnswerText")
+                    .HasColumnType("nvarchar(max)");
+
                 b.Property<int?>("CarrierErrorCode")
                     .HasColumnType("int");
 
@@ -234,6 +315,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("DeliveryState")
                     .IsRequired()
                     .HasColumnType("nvarchar(max)");
+
+                b.Property<int>("FactsAttempts")
+                    .HasColumnType("int");
+
+                b.Property<DateTimeOffset?>("FactsExtractedAt")
+                    .HasColumnType("datetimeoffset");
 
                 b.Property<string>("FinalText")
                     .HasColumnType("nvarchar(max)");

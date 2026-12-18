@@ -7,4 +7,11 @@ namespace CourtModerator.Api.Moderation;
 public interface IAnthropicInvoker
 {
     Task<string> InvokeRulingAsync(string systemPrompt, string userText, CancellationToken ct);
+
+    /// <summary>
+    /// Forces a single call to the named strict tool and returns its raw input JSON.
+    /// Same retry policy as <see cref="InvokeRulingAsync"/>.
+    /// </summary>
+    Task<string> InvokeToolAsync(string model, string toolName, string toolDescription, string schemaJson,
+        string systemPrompt, string userText, CancellationToken ct);
 }

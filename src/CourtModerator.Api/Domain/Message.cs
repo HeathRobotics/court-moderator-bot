@@ -27,6 +27,15 @@ public class Message
     /// <summary>How an inbound message was routed to its case: only-case, case-id, name or question.</summary>
     public string? RoutedBy { get; set; }
 
+    /// <summary>When fact extraction finished for this message; null until then.</summary>
+    public DateTimeOffset? FactsExtractedAt { get; set; }
+    /// <summary>Extraction attempts so far (capped; a failure counts as done for readiness).</summary>
+    public int FactsAttempts { get; set; }
+    /// <summary>The answer texted back to the asker instead of relaying, when auto-answered.</summary>
+    public string? AutoAnswerText { get; set; }
+    /// <summary>JSON array of the CaseFact ids the auto-answer cited.</summary>
+    public string? AutoAnswerFactIds { get; set; }
+
     public Case? Case { get; set; }
     public Party? FromParty { get; set; }
     public Party? ToParty { get; set; }
