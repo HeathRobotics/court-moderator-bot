@@ -56,6 +56,7 @@ builder.Services.AddScoped<CourtModerator.Api.Cases.CaseMembership>();
 builder.Services.AddScoped<RephraseHandler>();
 builder.Services.AddScoped<CourtModerator.Api.Auth.OtpService>();
 builder.Services.AddScoped<DecisionApplier>();
+builder.Services.AddScoped<CourtModerator.Api.Facts.FactExtractor>();
 builder.Services.AddHostedService<ModerationWorker>();
 
 // Behind the Container Apps ingress, which appends the real client address as the right-most

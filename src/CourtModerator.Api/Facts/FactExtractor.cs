@@ -1,0 +1,358 @@
+using System.Globalization;
+using System.Text;
+using System.Text.RegularExpressions;
+using CourtModerator.Api.Data;
+using CourtModerator.Api.Domain;
+using CourtModerator.Api.Moderation;
+using CourtModerator.Api.Worker;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+
+namespace CourtModerator.Api.Facts;
+
+/// <summary>
+/// Turns one delivered message into case facts (four topics), superseding or unsettling older
+/// facts. The model proposes; the server validates every item and drops what breaks the rules.
+/// Throws when the model call fails so the caller can count the attempt and retry.
+/// </summary>
+public sealed partial class FactExtractor
+{
+    public const string ToolName = "record_facts";
+    private const string ToolDescription =
+        "Record the facts this message establishes about child support, alimony, work schedules and custody schedules, and which existing facts it supersedes or unsettles.";
+    private const int ContextMessages = 20;
+    private const string DefaultTimeZone = "America/New_York";
+
+    internal const string RecordFactsSchemaJson = """
+        {
+            "type": "object",
+            "properties": {
+                "new_facts": {
+                    "type": "array",
+                    "description": "Facts the message establishes. Empty for questions, proposals, and anything off-topic.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "topic": { "type": "string", "enum": ["child_support","alimony","work_schedule","custody_schedule"] },
+                            "subject": { "type": "string", "enum": ["sender","recipient"], "description": "Whose fact it is. recipient only for an agreement on custody_schedule, child_support or alimony." },
+                            "kind": { "type": "string", "enum": ["statement","agreement","claim"] },
+                            "from": { "type": "string", "description": "First date the fact applies to, yyyy-MM-dd, in the case time zone." },
+                            "to": { "type": "string", "description": "Last date the fact applies to (inclusive), yyyy-MM-dd. Omit for an open-ended recurring pattern." },
+                            "recurrence": { "type": "string", "description": "Repeating pattern, e.g. weekly:Tue,Thu (days Mon,Tue,Wed,Thu,Fri,Sat,Sun). Omit for one-off facts." },
+                            "time_range": { "type": "string", "description": "24-hour local time range HH:mm-HH:mm, e.g. 16:30-22:00. Omit when no time is stated." },
+                            "details": { "type": "string", "description": "One short third-person sentence of what was said." },
+                            "amount": { "type": "number", "description": "Stated amount for a payment or support amount." },
+                            "currency": { "type": "string", "description": "ISO currency code, e.g. USD." }
+                        },
+                        "required": ["topic","subject","kind","details"],
+                        "additionalProperties": false
+                    }
+                },
+                "supersede_fact_ids": {
+                    "type": "array",
+                    "description": "Ids of current facts that a new fact fully replaces (same topic, same parent, overlapping period).",
+                    "items": { "type": "string" }
+                },
+                "unsettle_fact_ids": {
+                    "type": "array",
+                    "description": "Ids of current facts the message says changed without saying precisely how.",
+                    "items": { "type": "string" }
+                }
+            },
+            "required": ["new_facts","supersede_fact_ids","unsettle_fact_ids"],
+            "additionalProperties": false
+        }
+        """;
+
+    private readonly AppDbContext _db;
+    private readonly IAnthropicInvoker _invoker;
+    private readonly TimeProvider _time;
+    private readonly ILogger<FactExtractor> _logger;
+    private readonly string _model;
+
+    public FactExtractor(AppDbContext db, IAnthropicInvoker invoker, TimeProvider time, IConfiguration config,
+        ILogger<FactExtractor> logger)
+    {
+        _db = db;
+        _invoker = invoker;
+        _time = time;
+        _logger = logger;
+        var configured = config["Facts:ExtractionModel"];
+        _model = string.IsNullOrWhiteSpace(configured) ? DecisionApplier.ModelId : configured;
+    }
+
+    public string Model => _model;
+
+    public async Task ExtractAsync(Guid messageId, CancellationToken ct)
+    {
+        var message = await _db.Messages.SingleOrDefaultAsync(m => m.Id == messageId, ct);
+        if (message is null)
+            return;
+
+        if (message.DeliveryState != DeliveryState.Delivered || string.IsNullOrWhiteSpace(message.FinalText))
+        {
+            await MarkExtractedAsync(message, ct);
+            return;
+        }
+
+        var @case = await _db.Cases.AsNoTracking().SingleAsync(c => c.Id == message.CaseId, ct);
+        var parties = await _db.Parties.AsNoTracking().Where(p => p.CaseId == message.CaseId).ToListAsync(ct);
+        var sender = parties.SingleOrDefault(p => p.Id == message.FromPartyId);
+        var recipient = message.ToPartyId is { } toId ? parties.SingleOrDefault(p => p.Id == toId) : null;
+        if (sender is null || recipient is null)
+        {
+            _logger.LogWarning("Message {MessageId} sender or recipient is not a party of its case; no facts extracted.", message.Id);
+            await MarkExtractedAsync(message, ct);
+            return;
+        }
+
+        var zone = ResolveZone(@case.TimeZone);
+        var openFacts = await _db.CaseFacts
+            .Where(f => f.CaseId == message.CaseId && (f.State == FactStates.Current || f.State == FactStates.Unsettled))
+            .ToListAsync(ct);
+
+        // SQLite cannot order or compare DateTimeOffset, so the window is chosen in memory.
+        var context = (await _db.Messages.AsNoTracking()
+                .Where(m => m.CaseId == message.CaseId && m.Id != message.Id && m.DeliveryState == DeliveryState.Delivered)
+                .Select(m => new { m.FromPartyId, m.FinalText, m.CreatedAt })
+                .ToListAsync(ct))
+            .Where(m => m.CreatedAt < message.CreatedAt && !string.IsNullOrWhiteSpace(m.FinalText))
+            .OrderByDescending(m => m.CreatedAt)
+            .Take(ContextMessages)
+            .Reverse()
+            .Select(m => (m.FromPartyId, Text: m.FinalText!, m.CreatedAt))
+            .ToList();
+
+        var userText = BuildUserText(@case, zone, message, sender, recipient, parties, openFacts, context);
+        var json = await _invoker.InvokeToolAsync(_model, ToolName, ToolDescription, RecordFactsSchemaJson,
+            FactPrompts.ExtractionSystem, userText, ct);
+
+        var output = Parse(json);
+        var now = _time.GetUtcNow();
+
+        var newFacts = new List<CaseFact>();
+        foreach (var item in output.NewFacts)
+        {
+            var fact = Validate(item, message, sender, recipient, out var reason);
+            if (fact is null)
+            {
+                _logger.LogInformation("Dropped extracted fact for message {MessageId}: {Reason}", message.Id, reason);
+                continue;
+            }
+            fact.Id = Guid.NewGuid();
+            fact.CaseId = message.CaseId;
+            fact.State = FactStates.Current;
+            fact.SourceMessageId = message.Id;
+            fact.SourceSentAt = message.CreatedAt;
+            fact.ModelId = _model;
+            fact.ExtractedAt = now;
+            newFacts.Add(fact);
+        }
+
+        var open = openFacts.ToDictionary(f => f.Id);
+        var superseded = new HashSet<Guid>();
+        foreach (var raw in output.SupersedeIds)
+        {
+            if (!Guid.TryParse(raw, out var id) || !open.TryGetValue(id, out var old) || superseded.Contains(id))
+                continue;
+            var replacement = newFacts.FirstOrDefault(n => n.Topic == old.Topic
+                && (old.Topic != FactTopics.WorkSchedule || n.SubjectPartyId == old.SubjectPartyId));
+            if (replacement is null)
+            {
+                _logger.LogInformation("Ignored supersede of fact {FactId} for message {MessageId}: no matching new fact.", id, message.Id);
+                continue;
+            }
+            old.State = FactStates.Superseded;
+            old.SupersededByFactId = replacement.Id;
+            superseded.Add(id);
+        }
+
+        foreach (var raw in output.UnsettleIds)
+        {
+            if (!Guid.TryParse(raw, out var id) || !open.TryGetValue(id, out var old) || superseded.Contains(id))
+                continue;
+            if (old.Topic == FactTopics.WorkSchedule && old.SubjectPartyId != sender.Id)
+            {
+                _logger.LogInformation("Ignored unsettle of fact {FactId} for message {MessageId}: another party's work schedule.", id, message.Id);
+                continue;
+            }
+            old.State = FactStates.Unsettled;
+        }
+
+        _db.CaseFacts.AddRange(newFacts);
+        message.FactsExtractedAt = now;
+        await _db.SaveChangesAsync(ct);
+    }
+
+    private async Task MarkExtractedAsync(Message message, CancellationToken ct)
+    {
+        message.FactsExtractedAt = _time.GetUtcNow();
+        await _db.SaveChangesAsync(ct);
+    }
+
+    internal static TimeZoneInfo ResolveZone(string? id)
+    {
+        if (!string.IsNullOrWhiteSpace(id))
+        {
+            try { return TimeZoneInfo.FindSystemTimeZoneById(id); }
+            catch (TimeZoneNotFoundException) { }
+            catch (InvalidTimeZoneException) { }
+        }
+        return TimeZoneInfo.FindSystemTimeZoneById(DefaultTimeZone);
+    }
+
+    private static string BuildUserText(Case @case, TimeZoneInfo zone, Message message, Party sender, Party recipient,
+        List<Party> parties, List<CaseFact> openFacts, List<(Guid From, string Text, DateTimeOffset At)> context)
+    {
+        string Name(Guid partyId) => parties.FirstOrDefault(p => p.Id == partyId)?.DisplayName ?? "unknown";
+        static string Date(DateOnly? d) => d?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "?";
+
+        var local = TimeZoneInfo.ConvertTime(message.CreatedAt, zone);
+        var sb = new StringBuilder();
+        sb.AppendLine($"Case time zone: {zone.Id}");
+        sb.AppendLine($"Message sent: {local.ToString("dddd yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} (case local time)");
+        sb.AppendLine($"Sender: {sender.DisplayName}");
+        sb.AppendLine($"Recipient: {recipient.DisplayName}");
+        sb.AppendLine();
+
+        void AppendFacts(string heading, IEnumerable<CaseFact> facts)
+        {
+            sb.AppendLine($"{heading} (id | topic | subject | from–to | recurrence | time_range | details):");
+            var any = false;
+            foreach (var f in facts.OrderBy(f => f.From ?? DateOnly.MinValue).ThenBy(f => f.Topic))
+            {
+                any = true;
+                sb.AppendLine($"{f.Id} | {f.Topic} | {Name(f.SubjectPartyId)} | {Date(f.From)}–{Date(f.To)} | " +
+                              $"{f.Recurrence ?? "-"} | {f.TimeRange ?? "-"} | {OneLine(f.Details)}");
+            }
+            if (!any) sb.AppendLine("(none)");
+            sb.AppendLine();
+        }
+
+        AppendFacts("Current facts", openFacts.Where(f => f.State == FactStates.Current));
+        AppendFacts("Unsettled facts (not answerable until restated)", openFacts.Where(f => f.State == FactStates.Unsettled));
+
+        sb.AppendLine($"Earlier delivered messages, oldest first (last {ContextMessages}):");
+        if (context.Count == 0) sb.AppendLine("(none)");
+        foreach (var m in context)
+        {
+            var at = TimeZoneInfo.ConvertTime(m.At, zone).ToString("ddd yyyy-MM-dd", CultureInfo.InvariantCulture);
+            sb.AppendLine($"[{at}] {Name(m.From)}: {OneLine(m.Text)}");
+        }
+        sb.AppendLine();
+
+        sb.AppendLine($"Message to record facts from ({sender.DisplayName} to {recipient.DisplayName}):");
+        sb.AppendLine("<message>");
+        sb.AppendLine(message.FinalText);
+        sb.AppendLine("</message>");
+        return sb.ToString();
+    }
+
+    private static string OneLine(string s) => s.ReplaceLineEndings(" ");
+
+    // ---------------------------------------------------------------- parsing & validation
+
+    private sealed record RawFact(string? Topic, string? Subject, string? Kind, string? From, string? To,
+        string? Recurrence, string? TimeRange, string? Details, decimal? Amount, string? Currency);
+
+    private sealed record RawOutput(List<RawFact> NewFacts, List<string> SupersedeIds, List<string> UnsettleIds);
+
+    private static RawOutput Parse(string json)
+    {
+        using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        var facts = new List<RawFact>();
+        if (root.TryGetProperty("new_facts", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var e in arr.EnumerateArray())
+            {
+                if (e.ValueKind != JsonValueKind.Object) continue;
+                facts.Add(new RawFact(Str(e, "topic"), Str(e, "subject"), Str(e, "kind"), Str(e, "from"), Str(e, "to"),
+                    Str(e, "recurrence"), Str(e, "time_range"), Str(e, "details"),
+                    e.TryGetProperty("amount", out var a) && a.ValueKind == JsonValueKind.Number && a.TryGetDecimal(out var d) ? d : null,
+                    Str(e, "currency")));
+            }
+        }
+        return new RawOutput(facts, Ids(root, "supersede_fact_ids"), Ids(root, "unsettle_fact_ids"));
+
+        static string? Str(JsonElement e, string name) =>
+            e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+        static List<string> Ids(JsonElement root, string name) =>
+            root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Array
+                ? v.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList()
+                : [];
+    }
+
+    [GeneratedRegex(@"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-4]):[0-5]\d$")]
+    private static partial Regex TimeRangePattern();
+
+    [GeneratedRegex(@"^weekly:(Mon|Tue|Wed|Thu|Fri|Sat|Sun)(,(Mon|Tue|Wed|Thu|Fri|Sat|Sun))*$")]
+    private static partial Regex RecurrencePattern();
+
+    private static CaseFact? Validate(RawFact raw, Message message, Party sender, Party recipient, out string reason)
+    {
+        reason = string.Empty;
+        if (raw.Topic is null || !FactTopics.All.Contains(raw.Topic)) { reason = $"topic '{raw.Topic}'"; return null; }
+        if (raw.Kind is null || !FactKinds.All.Contains(raw.Kind)) { reason = $"kind '{raw.Kind}'"; return null; }
+        if (string.IsNullOrWhiteSpace(raw.Details)) { reason = "empty details"; return null; }
+
+        Guid subject;
+        if (raw.Subject == "sender") subject = sender.Id;
+        else if (raw.Subject == "recipient")
+        {
+            // What one parent says about the other never creates a fact; only an agreement on
+            // custody or support can make the recipient the subject.
+            if (raw.Kind != FactKinds.Agreement || !FactTopics.AgreementTopics.Contains(raw.Topic))
+            {
+                reason = $"recipient subject with kind '{raw.Kind}' on {raw.Topic}";
+                return null;
+            }
+            subject = recipient.Id;
+        }
+        else { reason = $"subject '{raw.Subject}'"; return null; }
+
+        if (!TryDate(raw.From, out var from) || !TryDate(raw.To, out var to)) { reason = "unparseable date"; return null; }
+        if (from is not null && to is not null && from > to) { reason = "from after to"; return null; }
+        if (to is not null && from is null) { reason = "to without from"; return null; }
+
+        var timeRange = Blank(raw.TimeRange);
+        if (timeRange is not null && !TimeRangePattern().IsMatch(timeRange)) { reason = $"time_range '{timeRange}'"; return null; }
+
+        var recurrence = Blank(raw.Recurrence);
+        if (recurrence is not null)
+        {
+            if (!RecurrencePattern().IsMatch(recurrence)) { reason = $"recurrence '{recurrence}'"; return null; }
+            if (from is null) { reason = "recurrence without a start date"; return null; }
+        }
+
+        if (raw.Amount is < 0) { reason = "negative amount"; return null; }
+        var currency = Blank(raw.Currency)?.ToUpperInvariant();
+
+        return new CaseFact
+        {
+            Topic = raw.Topic,
+            SubjectPartyId = subject,
+            Kind = raw.Kind,
+            From = from,
+            To = to,
+            Recurrence = recurrence,
+            TimeRange = timeRange,
+            Details = raw.Details.Trim(),
+            Amount = raw.Amount,
+            Currency = raw.Amount is null ? null : currency ?? "USD",
+        };
+    }
+
+    private static string? Blank(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();
+
+    private static bool TryDate(string? s, out DateOnly? date)
+    {
+        date = null;
+        if (string.IsNullOrWhiteSpace(s)) return true;
+        if (!DateOnly.TryParseExact(s.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var d))
+            return false;
+        date = d;
+        return true;
+    }
+}

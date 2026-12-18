@@ -1,0 +1,443 @@
+using System.Text.Json;
+using CourtModerator.Api.Data;
+using CourtModerator.Api.Domain;
+using CourtModerator.Api.Facts;
+using CourtModerator.Api.Tests.Fakes;
+using CourtModerator.Api.Worker;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace CourtModerator.Api.Tests;
+
+public sealed class FactExtractorTests : IDisposable
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 15, 20, 0, 0, TimeSpan.Zero);
+    // Tuesday Dec 15 2026, 10:00 AM in New York.
+    private static readonly DateTimeOffset SentAt = new(2026, 12, 15, 15, 0, 0, TimeSpan.Zero);
+
+    private readonly Guid _caseId = Guid.NewGuid();
+    private readonly Guid _alice = Guid.NewGuid(); // sender
+    private readonly Guid _bob = Guid.NewGuid();   // recipient
+    private readonly Guid _otherCaseId = Guid.NewGuid();
+    private readonly Guid _otherAlice = Guid.NewGuid();
+
+    private readonly SqliteConnection _connection;
+    private readonly AppDbContext _db;
+    private readonly FakeAnthropicInvoker _invoker = new("{}");
+
+    public FactExtractorTests()
+    {
+        _connection = new SqliteConnection("DataSource=:memory:");
+        _connection.Open();
+        _db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(_connection).Options);
+        _db.Database.EnsureCreated();
+
+        _db.Cases.Add(new Case
+        {
+            Id = _caseId, ShortId = "3001", Status = CaseStatus.Active, CreatedAt = SentAt.AddDays(-30),
+            Parties =
+            {
+                new Party { Id = _alice, CaseId = _caseId, Role = PartyRole.Inviter, DisplayName = "Alice", PhoneE164 = "+15555550101" },
+                new Party { Id = _bob, CaseId = _caseId, Role = PartyRole.Invitee, DisplayName = "Bob", PhoneE164 = "+15555550102" },
+            }
+        });
+        _db.Cases.Add(new Case
+        {
+            Id = _otherCaseId, ShortId = "3002", Status = CaseStatus.Active, CreatedAt = SentAt.AddDays(-30),
+            Parties =
+            {
+                new Party { Id = _otherAlice, CaseId = _otherCaseId, Role = PartyRole.Inviter, DisplayName = "Alice", PhoneE164 = "+15555550101" },
+            }
+        });
+        _db.SaveChanges();
+    }
+
+    public void Dispose()
+    {
+        _db.Dispose();
+        _connection.Dispose();
+    }
+
+    private sealed class FixedTime(DateTimeOffset now) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => now;
+    }
+
+    private FactExtractor NewExtractor() => new(
+        _db, _invoker, new FixedTime(Now), new ConfigurationBuilder().Build(), NullLogger<FactExtractor>.Instance);
+
+    private Guid AddMessage(string text, Guid from, Guid to, DeliveryState state = DeliveryState.Delivered,
+        DateTimeOffset? at = null, Guid? caseId = null)
+    {
+        var id = Guid.NewGuid();
+        _db.Messages.Add(new Message
+        {
+            Id = id, CaseId = caseId ?? _caseId, FromPartyId = from, ToPartyId = to,
+            OriginalText = text, FinalText = text, Authorship = Authorship.User,
+            DeliveryState = state, CreatedAt = at ?? SentAt,
+        });
+        _db.SaveChanges();
+        return id;
+    }
+
+    private Guid AddFact(string topic, Guid subject, DateOnly? from, string details, Guid? caseId = null,
+        string state = "current")
+    {
+        var id = Guid.NewGuid();
+        _db.CaseFacts.Add(new CaseFact
+        {
+            Id = id, CaseId = caseId ?? _caseId, Topic = topic, SubjectPartyId = subject, Kind = "statement",
+            From = from, To = from, Details = details, State = state, SourceMessageId = Guid.NewGuid(),
+            SourceSentAt = SentAt.AddDays(-5), ModelId = "m", ExtractedAt = SentAt.AddDays(-5),
+        });
+        _db.SaveChanges();
+        return id;
+    }
+
+    private void Enqueue(string json) => _invoker.Enqueue("record_facts", json);
+
+    private static string Fact(string topic, string subject, string kind, string? from = null, string? to = null,
+        string details = "d", string? timeRange = null, string? recurrence = null, decimal? amount = null)
+    {
+        var parts = new List<string>
+        {
+            $"\"topic\":\"{topic}\"", $"\"subject\":\"{subject}\"", $"\"kind\":\"{kind}\"", $"\"details\":\"{details}\""
+        };
+        if (from is not null) parts.Add($"\"from\":\"{from}\"");
+        if (to is not null) parts.Add($"\"to\":\"{to}\"");
+        if (timeRange is not null) parts.Add($"\"time_range\":\"{timeRange}\"");
+        if (recurrence is not null) parts.Add($"\"recurrence\":\"{recurrence}\"");
+        if (amount is not null) parts.Add($"\"amount\":{amount},\"currency\":\"USD\"");
+        return "{" + string.Join(",", parts) + "}";
+    }
+
+    private static string Output(IEnumerable<string>? facts = null, IEnumerable<Guid>? supersede = null,
+        IEnumerable<Guid>? unsettle = null) =>
+        "{\"new_facts\":[" + string.Join(",", facts ?? []) + "]," +
+        "\"supersede_fact_ids\":[" + string.Join(",", (supersede ?? []).Select(g => $"\"{g}\"")) + "]," +
+        "\"unsettle_fact_ids\":[" + string.Join(",", (unsettle ?? []).Select(g => $"\"{g}\"")) + "]}";
+
+    private async Task<List<CaseFact>> FactsFrom(Guid messageId) =>
+        await _db.CaseFacts.AsNoTracking().Where(f => f.SourceMessageId == messageId).ToListAsync();
+
+    private async Task<Message> Reload(Guid messageId) =>
+        await _db.Messages.AsNoTracking().SingleAsync(m => m.Id == messageId);
+
+    [Fact]
+    public async Task ExtractsWorkShiftForSender()
+    {
+        var msg = AddMessage("I'm working 4:30 to 10 on Thursday", _alice, _bob);
+        Enqueue(Output([Fact("work_schedule", "sender", "statement", "2026-12-17", "2026-12-17",
+            "Working 4:30 PM to 10 PM", timeRange: "16:30-22:00")]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        var fact = Assert.Single(await FactsFrom(msg));
+        Assert.Equal(_caseId, fact.CaseId);
+        Assert.Equal("work_schedule", fact.Topic);
+        Assert.Equal(_alice, fact.SubjectPartyId);
+        Assert.Equal("statement", fact.Kind);
+        Assert.Equal(new DateOnly(2026, 12, 17), fact.From);
+        Assert.Equal(new DateOnly(2026, 12, 17), fact.To);
+        Assert.Equal("16:30-22:00", fact.TimeRange);
+        Assert.Equal("current", fact.State);
+        Assert.Equal(SentAt, fact.SourceSentAt);
+        Assert.Equal(Now, fact.ExtractedAt);
+        Assert.Equal(DecisionApplier.ModelId, fact.ModelId);
+        Assert.Equal(DecisionApplier.ModelId, Assert.Single(_invoker.Calls).Model);
+        Assert.Equal(Now, (await Reload(msg)).FactsExtractedAt);
+    }
+
+    [Fact]
+    public async Task QuestionMessageCreatesNoFact()
+    {
+        var msg = AddMessage("Are you working Thursday?", _alice, _bob);
+        Enqueue(Output());
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        Assert.Empty(await _db.CaseFacts.ToListAsync());
+        Assert.NotNull((await Reload(msg)).FactsExtractedAt);
+    }
+
+    [Fact]
+    public async Task FactAboutRecipientIsDroppedUnlessAgreement()
+    {
+        var msg = AddMessage("You're working Thursday and you have the kids Saturday", _alice, _bob);
+        Enqueue(Output([
+            Fact("work_schedule", "recipient", "statement", "2026-12-17", "2026-12-17"),
+            Fact("work_schedule", "recipient", "agreement", "2026-12-17", "2026-12-17"),
+            Fact("custody_schedule", "recipient", "statement", "2026-12-19", "2026-12-19"),
+        ]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        Assert.Empty(await FactsFrom(msg));
+        Assert.NotNull((await Reload(msg)).FactsExtractedAt);
+    }
+
+    [Fact]
+    public async Task AgreementOnCustodyKept()
+    {
+        AddMessage("Can I have the kids Saturday?", _bob, _alice, at: SentAt.AddHours(-1));
+        var msg = AddMessage("Saturday works", _alice, _bob);
+        Enqueue(Output([Fact("custody_schedule", "recipient", "agreement", "2026-12-19", "2026-12-19",
+            "Bob has the children Saturday")]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        var fact = Assert.Single(await FactsFrom(msg));
+        Assert.Equal(_bob, fact.SubjectPartyId);
+        Assert.Equal("agreement", fact.Kind);
+        Assert.Equal("custody_schedule", fact.Topic);
+    }
+
+    [Fact]
+    public async Task LaterSameDateStatementSupersedes()
+    {
+        var old = AddFact("work_schedule", _alice, new DateOnly(2026, 12, 17), "Working 4:30 PM to 10 PM");
+        var msg = AddMessage("I'm off Thursday now", _alice, _bob);
+        Enqueue(Output([Fact("work_schedule", "sender", "statement", "2026-12-17", "2026-12-17", "Off work")],
+            supersede: [old]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        var fresh = Assert.Single(await FactsFrom(msg));
+        var oldFact = await _db.CaseFacts.AsNoTracking().SingleAsync(f => f.Id == old);
+        Assert.Equal("superseded", oldFact.State);
+        Assert.Equal(fresh.Id, oldFact.SupersededByFactId);
+        Assert.Equal("current", fresh.State);
+    }
+
+    [Fact]
+    public async Task SupersedeOfOtherPartysWorkScheduleIgnored()
+    {
+        var bobs = AddFact("work_schedule", _bob, new DateOnly(2026, 12, 17), "Bob works Thursday");
+        var msg = AddMessage("I'm off Thursday", _alice, _bob);
+        Enqueue(Output([Fact("work_schedule", "sender", "statement", "2026-12-17", "2026-12-17", "Off work")],
+            supersede: [bobs]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        Assert.Single(await FactsFrom(msg));
+        Assert.Equal("current", (await _db.CaseFacts.AsNoTracking().SingleAsync(f => f.Id == bobs)).State);
+    }
+
+    [Fact]
+    public async Task SupersedeWithoutMatchingNewFactTopicIgnored()
+    {
+        var custody = AddFact("custody_schedule", _alice, new DateOnly(2026, 12, 19), "Alice has kids Saturday");
+        var msg = AddMessage("I'm off Thursday", _alice, _bob);
+        Enqueue(Output([Fact("work_schedule", "sender", "statement", "2026-12-17", "2026-12-17", "Off work")],
+            supersede: [custody]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        Assert.Equal("current", (await _db.CaseFacts.AsNoTracking().SingleAsync(f => f.Id == custody)).State);
+    }
+
+    [Fact]
+    public async Task VagueChangeUnsettles()
+    {
+        var plan = AddFact("custody_schedule", _bob, new DateOnly(2026, 12, 19), "Bob has the children Saturday");
+        var msg = AddMessage("The plan for Saturday changed, I'll let you know", _alice, _bob);
+        Enqueue(Output(unsettle: [plan]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        Assert.Empty(await FactsFrom(msg));
+        var fact = await _db.CaseFacts.AsNoTracking().SingleAsync(f => f.Id == plan);
+        Assert.Equal("unsettled", fact.State);
+        Assert.Null(fact.SupersededByFactId);
+    }
+
+    [Fact]
+    public async Task UnsettleOfOtherPartysWorkScheduleIgnored()
+    {
+        var bobs = AddFact("work_schedule", _bob, new DateOnly(2026, 12, 17), "Bob works Thursday");
+        var msg = AddMessage("I heard your shifts changed", _alice, _bob);
+        Enqueue(Output(unsettle: [bobs]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        Assert.Equal("current", (await _db.CaseFacts.AsNoTracking().SingleAsync(f => f.Id == bobs)).State);
+    }
+
+    [Fact]
+    public async Task ForeignCaseFactIdIgnored()
+    {
+        var foreignWork = AddFact("work_schedule", _otherAlice, new DateOnly(2026, 12, 17), "x", caseId: _otherCaseId);
+        var foreignCustody = AddFact("custody_schedule", _otherAlice, new DateOnly(2026, 12, 19), "y", caseId: _otherCaseId);
+        var msg = AddMessage("I'm off Thursday", _alice, _bob);
+        Enqueue(Output([Fact("work_schedule", "sender", "statement", "2026-12-17", "2026-12-17", "Off work")],
+            supersede: [foreignWork], unsettle: [foreignCustody, Guid.NewGuid()]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        Assert.Single(await FactsFrom(msg));
+        Assert.Equal("current", (await _db.CaseFacts.AsNoTracking().SingleAsync(f => f.Id == foreignWork)).State);
+        Assert.Equal("current", (await _db.CaseFacts.AsNoTracking().SingleAsync(f => f.Id == foreignCustody)).State);
+    }
+
+    [Fact]
+    public async Task SupersededFactCannotBeSupersededAgain()
+    {
+        var gone = AddFact("work_schedule", _alice, new DateOnly(2026, 12, 17), "old", state: "superseded");
+        var msg = AddMessage("I'm off Thursday", _alice, _bob);
+        Enqueue(Output([Fact("work_schedule", "sender", "statement", "2026-12-17", "2026-12-17", "Off work")],
+            supersede: [gone]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        Assert.Null((await _db.CaseFacts.AsNoTracking().SingleAsync(f => f.Id == gone)).SupersededByFactId);
+    }
+
+    [Fact]
+    public async Task InvalidTopicOrDateDropped()
+    {
+        var msg = AddMessage("Lots of things", _alice, _bob);
+        Enqueue(Output([
+            Fact("vacation", "sender", "statement", "2026-12-17", "2026-12-17"),
+            Fact("work_schedule", "sender", "statement", "12/17/2026", "2026-12-17"),
+            Fact("work_schedule", "sender", "statement", "2026-12-18", "2026-12-17"),
+            Fact("work_schedule", "sender", "statement", "2026-02-30"),
+            Fact("work_schedule", "someone", "statement", "2026-12-17"),
+            Fact("work_schedule", "sender", "proposal", "2026-12-17"),
+            Fact("work_schedule", "sender", "statement", "2026-12-17", timeRange: "4:30pm-10pm"),
+            Fact("work_schedule", "sender", "statement", "2026-12-17", details: ""),
+            Fact("child_support", "sender", "claim", "2026-12-10", "2026-12-10", "Sent the $600 support payment",
+                amount: 600m),
+        ]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        var kept = Assert.Single(await FactsFrom(msg));
+        Assert.Equal("child_support", kept.Topic);
+        Assert.Equal("claim", kept.Kind);
+        Assert.Equal(600m, kept.Amount);
+        Assert.Equal("USD", kept.Currency);
+    }
+
+    [Fact]
+    public async Task RecurringPatternKept()
+    {
+        var msg = AddMessage("I work Tuesdays and Thursdays 9 to 5 now", _alice, _bob);
+        Enqueue(Output([Fact("work_schedule", "sender", "statement", "2026-12-15", details: "Works 9 AM to 5 PM",
+            timeRange: "09:00-17:00", recurrence: "weekly:Tue,Thu")]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        var fact = Assert.Single(await FactsFrom(msg));
+        Assert.Equal("weekly:Tue,Thu", fact.Recurrence);
+        Assert.Null(fact.To);
+    }
+
+    [Fact]
+    public async Task NonDeliveredMessageIsSkipped()
+    {
+        var msg = AddMessage("I'm working Thursday", _alice, _bob, DeliveryState.Blocked);
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        Assert.Empty(_invoker.Calls);
+        Assert.Empty(await _db.CaseFacts.ToListAsync());
+        Assert.NotNull((await Reload(msg)).FactsExtractedAt);
+    }
+
+    [Fact]
+    public async Task EmptyFinalTextIsSkipped()
+    {
+        var msg = AddMessage("x", _alice, _bob);
+        var m = await _db.Messages.SingleAsync(x => x.Id == msg);
+        m.FinalText = null;
+        await _db.SaveChangesAsync();
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        Assert.Empty(_invoker.Calls);
+        Assert.NotNull((await Reload(msg)).FactsExtractedAt);
+    }
+
+    [Fact]
+    public async Task InvokerFailureThrowsAndLeavesMessageUnextracted()
+    {
+        var msg = AddMessage("I'm working Thursday", _alice, _bob);
+        // No canned response queued: the fake throws.
+
+        await Assert.ThrowsAnyAsync<Exception>(() => NewExtractor().ExtractAsync(msg, default));
+
+        Assert.Null((await Reload(msg)).FactsExtractedAt);
+    }
+
+    [Fact]
+    public async Task UserTextCarriesTimeZoneAndCurrentFacts()
+    {
+        var existing = AddFact("work_schedule", _alice, new DateOnly(2026, 12, 17), "Working 4:30 PM to 10 PM");
+        AddFact("work_schedule", _otherAlice, new DateOnly(2026, 12, 17), "foreign", caseId: _otherCaseId);
+        AddMessage("Earlier delivered note", _bob, _alice, at: SentAt.AddHours(-2));
+        AddMessage("Blocked insult", _bob, _alice, DeliveryState.Blocked, at: SentAt.AddHours(-1));
+        AddMessage("Other case text", _otherAlice, _otherAlice, at: SentAt.AddHours(-1), caseId: _otherCaseId);
+        var msg = AddMessage("I'm off Thursday", _alice, _bob);
+        Enqueue(Output());
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        var call = Assert.Single(_invoker.Calls);
+        Assert.Equal("record_facts", call.ToolName);
+        Assert.Equal(FactPrompts.ExtractionSystem, call.SystemPrompt);
+        Assert.Contains("America/New_York", call.UserText);
+        Assert.Contains("Tuesday", call.UserText);
+        Assert.Contains("2026-12-15", call.UserText);
+        Assert.Contains(existing.ToString(), call.UserText);
+        Assert.Contains("Alice", call.UserText);
+        Assert.Contains("Bob", call.UserText);
+        Assert.Contains("Earlier delivered note", call.UserText);
+        Assert.Contains("I'm off Thursday", call.UserText);
+        Assert.DoesNotContain("Blocked insult", call.UserText);
+        Assert.DoesNotContain("Other case text", call.UserText);
+        Assert.DoesNotContain("foreign", call.UserText);
+    }
+
+    [Fact]
+    public async Task ContextIsLimitedToLastTwentyDeliveredMessages()
+    {
+        for (var i = 1; i <= 25; i++)
+            AddMessage($"context-{i:00}", i % 2 == 0 ? _alice : _bob, i % 2 == 0 ? _bob : _alice,
+                at: SentAt.AddMinutes(-100 + i));
+        AddMessage("after-message", _bob, _alice, at: SentAt.AddMinutes(5));
+        var msg = AddMessage("The message", _alice, _bob);
+        Enqueue(Output());
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        var text = Assert.Single(_invoker.Calls).UserText;
+        Assert.DoesNotContain("context-05", text);
+        Assert.Contains("context-06", text);
+        Assert.Contains("context-25", text);
+        Assert.DoesNotContain("after-message", text);
+    }
+
+    [Fact]
+    public void SchemaIsStrictCompatible()
+    {
+        using var doc = JsonDocument.Parse(FactExtractor.RecordFactsSchemaJson);
+        AssertStrict(doc.RootElement);
+
+        static void AssertStrict(JsonElement schema)
+        {
+            if (schema.TryGetProperty("type", out var t) && t.GetString() == "object")
+            {
+                Assert.False(schema.GetProperty("additionalProperties").GetBoolean());
+                var props = schema.GetProperty("properties");
+                foreach (var req in schema.GetProperty("required").EnumerateArray())
+                    Assert.True(props.TryGetProperty(req.GetString()!, out _));
+                foreach (var p in props.EnumerateObject())
+                    AssertStrict(p.Value);
+            }
+            if (schema.TryGetProperty("items", out var items))
+                AssertStrict(items);
+        }
+    }
+}
