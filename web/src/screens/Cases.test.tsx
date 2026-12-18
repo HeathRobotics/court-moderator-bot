@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { CONSENT_WEB } from "../consent";
 import { Me, Shell } from "../Shell";
 import { mockApi } from "../testUtils";
-import { Cases } from "./Cases";
+import { Cases, JoinCase } from "./Cases";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -25,6 +25,7 @@ function setup(url = "/") {
           <Route path="/" element={<Cases />} />
           <Route path="/cases/:id" element={<p>case view</p>} />
           <Route path="/new" element={<NewMarker />} />
+          <Route path="/join" element={<JoinCase />} />
         </Route>
       </Routes>
     </MemoryRouter>,
@@ -43,8 +44,9 @@ describe("Cases", () => {
     setup();
     expect(await screen.findByText("Texts are paused because you replied STOP. Reply START to (207) 531-5825 to resume.")).toBeTruthy();
     expect(screen.getByText("Replying STOP stops texts for all of your cases.")).toBeTruthy();
-    expect(screen.getByText("Sam")).toBeTruthy();
-    expect(screen.getByText("#B2")).toBeTruthy();
+    // The case list arrives in a second fetch, after /api/me.
+    expect(await screen.findByText("Sam")).toBeTruthy();
+    expect(await screen.findByText("#B2")).toBeTruthy();
   });
 
   it("empty state without invite", async () => {
@@ -87,5 +89,30 @@ describe("Cases", () => {
     mockApi([["GET", "/api/me", 200, me()], ["GET", "/api/cases", 500, { error: "Boom" }]]);
     setup();
     expect((await screen.findByRole("alert")).textContent).toBe("Boom");
+  });
+
+  it("join link stays on the list with one case and prefills the code", async () => {
+    mockApi([["GET", "/api/me", 200, me()], ["GET", "/api/cases", 200, [c("a1", "Sam")]]]);
+    setup("/?join=123456");
+    expect(await screen.findByText("Sam")).toBeTruthy();
+    expect(screen.queryByText("case view")).toBeNull();
+    expect((screen.getByLabelText("6-digit join code") as HTMLInputElement).value).toBe("123456");
+    expect((screen.getByLabelText(CONSENT_WEB) as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("header links to a join page that renders the join form", async () => {
+    mockApi([["GET", "/api/me", 200, me()], ["GET", "/api/cases", 200, [c("a1", "Sam")]]]);
+    setup("/cases/a1");
+    await userEvent.click(await screen.findByRole("link", { name: "Join a case" }));
+    expect(await screen.findByLabelText("6-digit join code")).toBeTruthy();
+    expect(screen.getByLabelText(CONSENT_WEB)).toBeTruthy();
+  });
+
+  it("join form shows the STOP note under the consent box", async () => {
+    mockApi([["GET", "/api/me", 200, me()]]);
+    setup("/join?code=654321");
+    expect(await screen.findByText("Replying STOP stops texts for all of your cases, because every case uses the same number.")).toBeTruthy();
+    expect((screen.getByLabelText("6-digit join code") as HTMLInputElement).value).toBe("654321");
+    expect(screen.getByText(CONSENT_WEB).tagName).toBe("LABEL");
   });
 });

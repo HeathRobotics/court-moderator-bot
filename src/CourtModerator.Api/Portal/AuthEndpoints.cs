@@ -5,12 +5,15 @@ using CourtModerator.Api.Cases;
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Domain;
 using CourtModerator.Api.Inbound;
+using CourtModerator.Api.Sms;
+using CourtModerator.Api.Worker;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 
 namespace CourtModerator.Api.Portal;
 
@@ -20,7 +23,14 @@ public static class AuthEndpoints
 
     private sealed record CodeRequest(string? Phone, string? Mode, string? Code, string? Name, bool? Consent);
     private sealed record VerifyRequest(string? Phone, string? Otp);
-    private sealed record SignupData(string Name, string Code);
+    /// <summary>
+    /// What a sign-up code request carries to verify. <see cref="ConsentAt"/>, <see cref="ClientIp"/>,
+    /// <see cref="UserAgent"/> and <see cref="ConsentTextVersion"/> are the consent evidence from the moment
+    /// the box was ticked (before any text is sent); they are null only for challenges stored before they existed.
+    /// </summary>
+    private sealed record SignupData(
+        string Name, string Code,
+        DateTimeOffset? ConsentAt = null, string? ClientIp = null, string? UserAgent = null, string? ConsentTextVersion = null);
 
     /// <summary>The <c>/api</c> group: every state-changing call must carry the app header.</summary>
     public static RouteGroupBuilder MapPortalApi(this IEndpointRouteBuilder app)
@@ -61,8 +71,8 @@ public static class AuthEndpoints
                 return Results.BadRequest(new { error = "Please agree to receive text messages to continue." });
             var code = (body.Code ?? string.Empty).Trim();
 
-            // Code guessing is throttled like the SMS JOIN path, with its own web counters.
-            var attempt = await CodeCheckThrottle.BeginAsync(db, phone, ip, clock, ct);
+            // Code guessing is throttled per client IP only (Ruling R17), never per typed phone.
+            var attempt = await CodeCheckThrottle.BeginSignupAsync(db, phone, ip, clock, ct);
             if (attempt.Throttled) return CodeCheckAttempt.TooManyTries();
 
             if (!await IsUsableCodeAsync(code, db, membership, clock, ct))
@@ -70,8 +80,8 @@ public static class AuthEndpoints
             await attempt.SucceededAsync(ct);
             code = NormalizeCode(code);
 
-            var outcome = await otp.RequestAsync(phone, "signup",
-                JsonSerializer.Serialize(new SignupData(name, code)), ip, ct);
+            var evidence = new SignupData(name, code, clock.GetUtcNow(), ip, UserAgentOf(http), ConsentText.Version);
+            var outcome = await otp.RequestAsync(phone, "signup", JsonSerializer.Serialize(evidence), ip, ct);
             return outcome == OtpRequestOutcome.Throttled
                 ? Throttled()
                 : Results.Ok(new { message = "We texted you a code." });
@@ -84,6 +94,13 @@ public static class AuthEndpoints
         if (exists) await otp.RequestAsync(phone, "signin", null, ip, ct);
         return Results.Ok(new { message = "If this number has an account, we texted a code." });
     }
+
+    private static string? UserAgentOf(HttpContext http) =>
+        http.Request.Headers.UserAgent.ToString() is { Length: > 0 } ua ? ua : null;
+
+    private static SignupData? ReadSignupData(OtpChallenge challenge) =>
+        JsonSerializer.Deserialize<SignupData>(challenge.SignupJson ?? "{}",
+            new JsonSerializerOptions(JsonSerializerDefaults.Web));
 
     private static IResult Throttled() =>
         Results.Json(new { error = "Please wait a minute and try again." }, statusCode: StatusCodes.Status429TooManyRequests);
@@ -105,7 +122,7 @@ public static class AuthEndpoints
 
     private static async Task<IResult> Verify(
         VerifyRequest body, HttpContext http, AppDbContext db, OtpService otp, CaseMembership membership,
-        IConfiguration config, TimeProvider clock, CancellationToken ct)
+        ISmsSender sms, IConfiguration config, TimeProvider clock, ILoggerFactory loggers, CancellationToken ct)
     {
         var failed = Results.Json(new { error = "That code didn't work." }, statusCode: StatusCodes.Status401Unauthorized);
         var phone = PhoneNumbers.NormalizeUs(body.Phone);
@@ -118,12 +135,9 @@ public static class AuthEndpoints
         var next = "/app/";
         var existedBefore = user is not null;
 
-        // A signup challenge for a phone that already has an account (possibly requested by someone
-        // else) only signs in: no consent record and no case join come from stored signup data.
         if (challenge.Purpose == "signup" && !existedBefore)
         {
-            var data = JsonSerializer.Deserialize<SignupData>(challenge.SignupJson ?? "{}",
-                new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            var data = ReadSignupData(challenge);
             if (data is null || string.IsNullOrWhiteSpace(data.Name) || string.IsNullOrWhiteSpace(data.Code))
                 return failed;
 
@@ -132,27 +146,42 @@ public static class AuthEndpoints
                 Id = Guid.NewGuid(), PhoneE164 = phone, DisplayName = data.Name, CreatedAt = clock.GetUtcNow(),
             };
             db.Users.Add(user);
-            db.ConsentRecords.Add(new ConsentRecord
+            // The evidence is from when the box was ticked (stored with the challenge at code time).
+            var consent = new ConsentRecord
             {
                 Id = Guid.NewGuid(),
                 UserId = user.Id,
                 Method = "web",
-                ConsentTextVersion = ConsentText.Version,
-                At = clock.GetUtcNow(),
-                ClientIp = http.Connection.RemoteIpAddress?.ToString(),
-                UserAgent = http.Request.Headers.UserAgent.ToString() is { Length: > 0 } ua ? ua : null,
-            });
+                ConsentTextVersion = data.ConsentTextVersion ?? ConsentText.Version,
+                At = data.ConsentAt ?? clock.GetUtcNow(),
+                ClientIp = data.ConsentAt is null ? http.Connection.RemoteIpAddress?.ToString() : data.ClientIp,
+                UserAgent = data.ConsentAt is null ? UserAgentOf(http) : data.UserAgent,
+            };
+            db.ConsentRecords.Add(consent);
             // Consent is recorded whether or not the code still works.
             await db.SaveChangesAsync(ct);
+
+            // Floor first, then the registered opt-in confirmation: exactly once per new web sign-up.
+            await SendOptInConfirmationAsync(sms, config, phone, loggers, ct);
 
             if (data.Code.StartsWith("INV-", StringComparison.Ordinal))
                 next = $"/app/new?invite={Uri.EscapeDataString(data.Code)}";
             else
-                await membership.JoinAsync(user, data.Code, "web", ct);
+                await membership.JoinAsync(user, data.Code,
+                    new JoinConsent("web", consent.Id, SendOptInConfirmation: false), ct);
         }
         else if (user is null)
         {
             return failed;
+        }
+        else if (challenge.Purpose == "signup" && ReadSignupData(challenge) is { Code.Length: > 0 } typed)
+        {
+            // A signup challenge for a phone that already has an account (possibly requested by someone
+            // else) only signs in: no consent record and no join come from stored signup data. The typed
+            // code is carried to the screen that uses it, where the in-app form (and its consent box) decides.
+            next = typed.Code.StartsWith("INV-", StringComparison.Ordinal)
+                ? $"/app/new?invite={Uri.EscapeDataString(typed.Code)}"
+                : $"/app/?join={Uri.EscapeDataString(typed.Code)}";
         }
 
         var identity = new ClaimsIdentity(
@@ -164,6 +193,22 @@ public static class AuthEndpoints
         await http.SignInAsync(CookieAuthenticationDefaults.AuthenticationScheme, new ClaimsPrincipal(identity),
             new AuthenticationProperties { IsPersistent = true });
         return Results.Ok(new { next });
+    }
+
+    private static async Task SendOptInConfirmationAsync(
+        ISmsSender sms, IConfiguration config, string to, ILoggerFactory loggers, CancellationToken ct)
+    {
+        try
+        {
+            var from = config["Twilio:PlatformNumber"] is { Length: > 0 } n
+                ? n
+                : throw new InvalidOperationException("Twilio:PlatformNumber is not configured");
+            await sms.SendAsync(from, to, SmsCopy.OptInConfirmation, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            loggers.CreateLogger(typeof(AuthEndpoints)).LogError(ex, "Failed to send the opt-in confirmation");
+        }
     }
 
     private static async Task<IResult> Logout(HttpContext http)

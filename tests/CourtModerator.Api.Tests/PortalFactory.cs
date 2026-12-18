@@ -28,6 +28,9 @@ internal sealed class PortalFactory : WebApplicationFactory<Program>
 
     public FakeSmsSender Sms { get; } = new();
 
+    /// <summary>One-shot hook before a matching database command (unarmed: does nothing).</summary>
+    public CommandHookInterceptor CommandHook { get; } = new();
+
     public PortalFactory()
     {
         _connection.Open();
@@ -58,7 +61,7 @@ internal sealed class PortalFactory : WebApplicationFactory<Program>
                  d.ServiceType.GenericTypeArguments[0] == typeof(DbContextOptions<AppDbContext>))).ToList();
             foreach (var d in toRemove) services.Remove(d);
 
-            var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(_connection).Options;
+            var options = new DbContextOptionsBuilder<AppDbContext>().UseSqlite(_connection).AddInterceptors(CommandHook).Options;
             services.AddSingleton(options);
             services.AddScoped(sp => new AppDbContext(sp.GetRequiredService<DbContextOptions<AppDbContext>>()));
 

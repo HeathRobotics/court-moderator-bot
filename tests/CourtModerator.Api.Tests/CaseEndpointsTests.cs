@@ -230,6 +230,82 @@ public class CaseEndpointsTests
     }
 
     [Fact]
+    public async Task SignedInJoinGetsOneOptInConfirmationAndTheFloorNamesItsConsentRecord()
+    {
+        using var f = await NewFactoryAsync();
+        var a = await AddUserAsync(f, PhoneA, "Alice");
+        var b = await AddUserAsync(f, PhoneB, "Bob");
+        var created = await CreateCaseAsync(f, a, "Bob", "INV-AAAAAA");
+        var invitee = await SignedInAsync(f, PhoneB);
+
+        (await invitee.PostAsJsonAsync("/api/cases/join", new { joinCode = created.JoinCode, consent = true })).EnsureSuccessStatusCode();
+
+        Assert.Single(f.Sms.Sent, s => s.To == PhoneB && s.Body == CourtModerator.Api.Worker.SmsCopy.OptInConfirmation);
+        await f.WithDbAsync(async db =>
+        {
+            var record = await db.ConsentRecords.SingleAsync(r => r.UserId == b.Id);
+            var joined = await db.AuditEntries.SingleAsync(e => e.CaseId == created.Case.Id && e.EventType == "case.joined");
+            using var payload = JsonDocument.Parse(joined.PayloadJson);
+            Assert.Equal(record.Id, payload.RootElement.GetProperty("consentRecordId").GetGuid());
+        });
+    }
+
+    [Fact]
+    public async Task SignedInCodeChecksAreThrottledPerUserAndThrottledRequestsWriteNoRows()
+    {
+        using var f = await NewFactoryAsync();
+        var b = await AddUserAsync(f, PhoneB, "Bob");
+        await AddUserAsync(f, PhoneC, "Cara");
+        var client = await SignedInAsync(f, PhoneB);
+
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(HttpStatusCode.BadRequest,
+                (await client.PostAsJsonAsync("/api/cases/join", new { joinCode = "000000", consent = true })).StatusCode);
+        for (var i = 0; i < 2; i++)
+            Assert.Equal(HttpStatusCode.BadRequest,
+                (await client.PostAsJsonAsync("/api/cases", new { invitationCode = "INV-ZZZZZ" + i, otherParentName = "Sam" })).StatusCode);
+
+        // The 6th failure in the window is refused, on either endpoint, and leaves no row.
+        Assert.Equal(HttpStatusCode.TooManyRequests,
+            (await client.PostAsJsonAsync("/api/cases/join", new { joinCode = "000000", consent = true })).StatusCode);
+        Assert.Equal(HttpStatusCode.TooManyRequests,
+            (await client.PostAsJsonAsync("/api/cases", new { invitationCode = "INV-ZZZZZ9", otherParentName = "Sam" })).StatusCode);
+        await f.WithDbAsync(async db =>
+        {
+            Assert.Equal(5, await db.JoinAttempts.CountAsync());
+            Assert.Equal(5, await db.JoinAttempts.CountAsync(j => j.UserId == b.Id));
+        });
+
+        // Another signed-in user from the same client is unaffected.
+        var other = await SignedInAsync(f, PhoneC);
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await other.PostAsJsonAsync("/api/cases/join", new { joinCode = "000000", consent = true })).StatusCode);
+    }
+
+    [Fact]
+    public async Task RegenerateRacingTheOtherParentJoiningIs404()
+    {
+        using var f = await NewFactoryAsync();
+        var a = await AddUserAsync(f, PhoneA, "Alice");
+        var created = await CreateCaseAsync(f, a, "Bob", "INV-AAAAAA");
+        var inviter = await SignedInAsync(f, PhoneA);
+        // The other parent joins after the endpoint's own check, just before the service re-reads the status.
+        f.CommandHook.Arm(sql => sql.StartsWith("SELECT \"c\".\"Status\"", StringComparison.Ordinal), async command =>
+        {
+            await using var race = command.Connection!.CreateCommand();
+            race.Transaction = command.Transaction;
+            race.CommandText = "UPDATE \"Cases\" SET \"Status\" = 'Active' WHERE \"Id\" = $id";
+            race.Parameters.Add(new Microsoft.Data.Sqlite.SqliteParameter("$id", created.Case.Id.ToString().ToUpperInvariant()));
+            Assert.Equal(1, await race.ExecuteNonQueryAsync());
+        });
+
+        var res = await inviter.PostAsync($"/api/cases/{created.Case.Id}/join-code", null);
+
+        Assert.True(f.CommandHook.Fired);
+        Assert.Equal(HttpStatusCode.NotFound, res.StatusCode);
+    }
+
+    [Fact]
     public async Task MessagesPageBy50WithEarlierFlag()
     {
         using var f = await NewFactoryAsync();

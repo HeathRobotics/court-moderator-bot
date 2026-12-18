@@ -11,6 +11,8 @@ export function Cases() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const invite = params.get("invite");
+  // A join code carried from /signup (an existing account): stay here so the join form is reachable.
+  const join = params.get("join");
   const [cases, setCases] = useState<CaseSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -21,11 +23,11 @@ export function Cases() {
     }
     apiGet<CaseSummary[]>("/api/cases")
       .then((list) => {
-        if (list.length === 1) navigate(`/cases/${list[0].id}`, { replace: true });
+        if (list.length === 1 && join === null) navigate(`/cases/${list[0].id}`, { replace: true });
         else setCases(list);
       })
       .catch((e: Error) => setError(e.message));
-  }, [navigate, invite]);
+  }, [navigate, invite, join]);
 
   return (
     <main>
@@ -51,14 +53,25 @@ export function Cases() {
           ))}
         </ul>
       )}
-      <JoinForm />
+      <JoinForm initialCode={join ?? ""} />
     </main>
   );
 }
 
-function JoinForm() {
+/** The join form on its own page (linked from the header), so a user with one case can always reach it. */
+export function JoinCase() {
+  const [params] = useSearchParams();
+  return (
+    <main>
+      <h1>Join a case</h1>
+      <JoinForm initialCode={params.get("code") ?? ""} />
+    </main>
+  );
+}
+
+function JoinForm({ initialCode }: { initialCode: string }) {
   const navigate = useNavigate();
-  const [joinCode, setJoinCode] = useState("");
+  const [joinCode, setJoinCode] = useState(initialCode.replace(/\D/g, "").slice(0, 6));
   const [consent, setConsent] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -86,6 +99,7 @@ function JoinForm() {
         <input id="joinConsent" type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
         <label htmlFor="joinConsent">{CONSENT_WEB}</label>
       </div>
+      <p className="hint">Replying STOP stops texts for all of your cases, because every case uses the same number.</p>
       <button type="submit" disabled={busy || !consent || joinCode.length !== 6}>Join case</button>
     </form>
   );

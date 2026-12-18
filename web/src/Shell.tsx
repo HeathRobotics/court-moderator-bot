@@ -28,6 +28,7 @@ export function Shell() {
           <Link className="brand" to="/">Court Moderator</Link>
           <nav>
             <Link to="/new">New case</Link>
+            <Link to="/join">Join a case</Link>
             {me?.isOperator && <Link to="/admin/invitations">Invitations</Link>}
             {me && <span className="who">{me.name}</span>}
             {me && <button type="button" className="linkish" onClick={signOut}>Sign out</button>}

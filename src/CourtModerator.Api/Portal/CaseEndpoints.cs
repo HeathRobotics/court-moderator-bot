@@ -69,7 +69,7 @@ public static class CaseEndpoints
         if (invitation.Length == 0) return invalidInvitation;
 
         var user = await CurrentUserAsync(principal, db, ct);
-        var attempt = await CodeCheckThrottle.BeginAsync(db, user.PhoneE164, http.Connection.RemoteIpAddress?.ToString(), clock, ct);
+        var attempt = await CodeCheckThrottle.BeginForUserAsync(db, user, http.Connection.RemoteIpAddress?.ToString(), clock, ct);
         if (attempt.Throttled) return CodeCheckAttempt.TooManyTries();
 
         CreatedCase created;
@@ -98,16 +98,18 @@ public static class CaseEndpoints
 
         var user = await CurrentUserAsync(principal, db, ct);
         var ip = http.Connection.RemoteIpAddress?.ToString();
-        var attempt = await CodeCheckThrottle.BeginAsync(db, user.PhoneE164, ip, clock, ct);
+        var attempt = await CodeCheckThrottle.BeginForUserAsync(db, user, ip, clock, ct);
         if (attempt.Throttled) return CodeCheckAttempt.TooManyTries();
 
         var preview = await membership.PreviewJoinAsync(user, code, ct);
         if (preview.Outcome == JoinOutcome.InvalidCode) return invalid;
+        Guid? consentRecordId = null;
         if (preview.Outcome == JoinOutcome.Joined)
         {
+            consentRecordId = Guid.NewGuid();
             db.ConsentRecords.Add(new ConsentRecord
             {
-                Id = Guid.NewGuid(),
+                Id = consentRecordId.Value,
                 UserId = user.Id,
                 Method = "web",
                 ConsentTextVersion = ConsentText.Version,
@@ -118,7 +120,8 @@ public static class CaseEndpoints
             await db.SaveChangesAsync(ct);
         }
 
-        var result = await membership.JoinAsync(user, code, "web", ct);
+        // An existing user joining another case: this is their opt-in for it, so they get the confirmation.
+        var result = await membership.JoinAsync(user, code, new JoinConsent("web", consentRecordId, SendOptInConfirmation: true), ct);
         if (result.Case is null) return invalid;
         await attempt.SucceededAsync(ct);
         return Results.Ok(new { id = result.Case.Id });
@@ -156,7 +159,15 @@ public static class CaseEndpoints
         if (c is null || c.Status != CaseStatus.Pending || me!.Role != PartyRole.Inviter) return Results.NotFound();
 
         var user = await CurrentUserAsync(principal, db, ct);
-        return Results.Ok(new { joinCode = await membership.RegenerateJoinCodeAsync(c, user, ct) });
+        try
+        {
+            return Results.Ok(new { joinCode = await membership.RegenerateJoinCodeAsync(c, user, ct) });
+        }
+        catch (InvalidOperationException ex) when (ex.Message is "case is not pending" or "only the inviter can regenerate the join code")
+        {
+            // The other parent joined between the check above and the service's own check.
+            return Results.NotFound();
+        }
     }
 
     private static async Task<IResult> Messages(

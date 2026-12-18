@@ -23,11 +23,16 @@ async function handle<T>(response: Response): Promise<T> {
   return (text ? JSON.parse(text) : undefined) as T;
 }
 
-export async function apiGet<T>(path: string): Promise<T> {
-  const response = await fetch(path, { credentials: "same-origin" });
+/** An expired session sends the user back to sign-in (but never loops on the sign-in page itself). */
+function redirectOn401(response: Response) {
   if (response.status === 401 && !window.location.pathname?.startsWith("/app/signin")) {
     window.location.assign("/app/signin");
   }
+}
+
+export async function apiGet<T>(path: string): Promise<T> {
+  const response = await fetch(path, { credentials: "same-origin" });
+  redirectOn401(response);
   return handle<T>(response);
 }
 
@@ -38,5 +43,6 @@ export async function apiPost<T>(path: string, body: unknown): Promise<T> {
     headers: { "Content-Type": "application/json", "X-Court-Moderator": "1" },
     body: JSON.stringify(body),
   });
+  redirectOn401(response);
   return handle<T>(response);
 }

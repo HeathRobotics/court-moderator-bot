@@ -48,4 +48,20 @@ describe("api", () => {
     await expect(apiGet("/api/me")).rejects.toMatchObject({ status: 401 });
     expect(assign).not.toHaveBeenCalled();
   });
+
+  it("postRedirectsToSignInOn401", async () => {
+    mockFetch(401, { error: "no" });
+    const assign = vi.fn();
+    vi.stubGlobal("location", { assign, pathname: "/app/new" });
+    await expect(apiPost("/api/cases", {})).rejects.toMatchObject({ status: 401 });
+    expect(assign).toHaveBeenCalledWith("/app/signin");
+  });
+
+  it("postDoesNotRedirectOn401WhenAlreadyOnSignIn", async () => {
+    mockFetch(401, { error: "That code didn't work." });
+    const assign = vi.fn();
+    vi.stubGlobal("location", { assign, pathname: "/app/signin" });
+    await expect(apiPost("/api/auth/verify", {})).rejects.toMatchObject({ status: 401 });
+    expect(assign).not.toHaveBeenCalled();
+  });
 });
