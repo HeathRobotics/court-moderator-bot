@@ -12,7 +12,7 @@ namespace CourtModerator.Api.Floor;
 /// The snapshot is a JSON object (serialized with System.Text.Json by the audit log) with the
 /// fields messageId, caseId, fromPartyId, toPartyId, originalText, finalText, authorship, tier,
 /// relevant, rationale, suggestedRewrite, modelId, deliveryState, createdAt, deliveredAt,
-/// relayMessageSid, carrierStatus, carrierErrorCode, carrierStatusAt — null
+/// relayMessageSid, carrierStatus, carrierErrorCode, carrierStatusAt, routedBy — null
 /// where not applicable — followed by any event-specific extras (reason, exceptionType, ...).
 /// </remarks>
 public static class MessageSnapshot
@@ -43,6 +43,7 @@ public static class MessageSnapshot
             ["carrierStatus"] = message.CarrierStatus,
             ["carrierErrorCode"] = message.CarrierErrorCode,
             ["carrierStatusAt"] = message.CarrierStatusAt,
+            ["routedBy"] = message.RoutedBy,
         };
 
         foreach (var (key, value) in extras)

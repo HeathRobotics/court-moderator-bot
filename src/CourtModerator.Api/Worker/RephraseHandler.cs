@@ -1,6 +1,7 @@
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Domain;
 using CourtModerator.Api.Floor;
+using CourtModerator.Api.Inbound;
 using CourtModerator.Api.Moderation;
 using CourtModerator.Api.Sms;
 using Microsoft.EntityFrameworkCore;
@@ -19,14 +20,17 @@ public sealed class RephraseHandler
     private readonly IAuditLog _auditLog;
     private readonly IModerator _moderator;
     private readonly ILogger<RephraseHandler> _logger;
+    private readonly TimeProvider _clock;
 
     public RephraseHandler(
         AppDbContext db,
         ISmsSender smsSender,
         IAuditLog auditLog,
         IModerator moderator,
-        ILogger<RephraseHandler> logger)
+        ILogger<RephraseHandler> logger,
+        TimeProvider? clock = null)
     {
+        _clock = clock ?? TimeProvider.System;
         _db = db;
         _smsSender = smsSender;
         _auditLog = auditLog;
@@ -67,6 +71,9 @@ public sealed class RephraseHandler
                 var options = !isHeated ? SmsCopy.RephraseOptions
                     : hasRewrite ? SmsCopy.HeatedOptions
                     : SmsCopy.HeatedOptionsNoRewrite;
+                // Newest question wins: re-sending the options supersedes an open recipient question.
+                await OpenRoutingQuestion.AbandonForRephraseOfferAsync(
+                    _db, _smsSender, _clock, _logger, sender.UserId, twilioNumber, sender.PhoneE164, ct);
                 await _smsSender.SendAsync(twilioNumber, sender.PhoneE164, options, ct);
                 break;
         }
@@ -85,11 +92,12 @@ public sealed class RephraseHandler
         pending.FinalText = pending.OriginalText;
         pending.Authorship = Authorship.User;
         pending.RephraseResolvedAt = DateTimeOffset.UtcNow;
+        var relayBody = SmsCopy.Relay(sender.DisplayName, pending.OriginalText);
 
         try
         {
             pending.RelayMessageSid =
-                await _smsSender.RelayAsync(twilioNumber, recipient.PhoneE164, pending.OriginalText, ct);
+                await _smsSender.RelayAsync(twilioNumber, recipient.PhoneE164, relayBody, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -113,7 +121,7 @@ public sealed class RephraseHandler
         await _auditLog.AppendAsync(
             pending.CaseId,
             "message.delivered.heated",
-            MessageSnapshot.Build(pending, decision),
+            MessageSnapshot.Build(pending, decision, ("relayedText", relayBody)),
             ct);
     }
 
@@ -135,10 +143,11 @@ public sealed class RephraseHandler
         pending.FinalText = rewrite;
         pending.Authorship = Authorship.Ai;
         pending.RephraseResolvedAt = DateTimeOffset.UtcNow;
+        var relayBody = SmsCopy.Relay(sender.DisplayName, rewrite);
 
         try
         {
-            pending.RelayMessageSid = await _smsSender.RelayAsync(twilioNumber, recipient.PhoneE164, rewrite, ct);
+            pending.RelayMessageSid = await _smsSender.RelayAsync(twilioNumber, recipient.PhoneE164, relayBody, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -163,7 +172,8 @@ public sealed class RephraseHandler
         await _auditLog.AppendAsync(
             pending.CaseId,
             "message.delivered.ai",
-            MessageSnapshot.Build(pending, decision, ("originalTier", pending.Tier?.ToString())),
+            MessageSnapshot.Build(pending, decision,
+                ("originalTier", pending.Tier?.ToString()), ("relayedText", relayBody)),
             ct);
     }
 

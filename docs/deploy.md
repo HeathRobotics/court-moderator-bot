@@ -10,6 +10,7 @@ Portal and public pages: `https://portal.heathrobotics.io` (`/privacy`, `/terms`
 | API + moderation worker | Container App `ca-courtmod-api` (Consumption) | Scales to **zero** after 30 idle minutes; an inbound text wakes it. **Max 1 replica** (the audit-floor lock is process-wide). |
 | Database | Azure SQL **Basic** `courtmoderator` (Central US — East US refuses new SQL servers) | Always on. Twilio does not retry a timed-out webhook, so the database must never be paused when a text arrives. Passwordless (Entra only). |
 | Secrets | Key Vault `kv-courtmod-*` | Written by the operator only; the app reads them through its managed identity. |
+| Shared number | Container env `Twilio__PlatformNumber` (`+12075315825`, set in `infra/main.bicep`) | Not a secret. Every case texts from this one number; new cases get a `CaseNumber` row with it. |
 | Images | Shared registry `acrheathrobotics` | |
 | Logs | Log Analytics, 1 GB/day cap, 30-day retention | |
 | DNS | `heathrobotics.io` zone in `rg-heathrobotics-shared` | CNAME + TXT `asuid.` for `moderator` and `portal`; free managed TLS certificates. Bind the portal with `HOST=portal.heathrobotics.io CERT_VAR=PORTAL_CERTIFICATE_ID ./infra/bind-domain.sh`. |
@@ -55,7 +56,7 @@ The workflow runs tests, builds and pushes the image, deploys Bicep (which appli
 ```
 
 ### 5. Create the first case
-There is no sign-up flow until Plan 2. Fill in `infra/seed-case.sql`, then:
+There is no sign-up flow yet. Fill in the parents' names and phones in `infra/seed-case.sql` (it refuses to run while the `+1XXXXXXXXXX` placeholders remain), then run it. It creates a user for each phone (reusing existing users), an Active case with a free 4-digit ShortId, and both parties on the shared platform number, and prints the case id and ShortId. The portal (Phase B/C) will replace this script.
 
 ```bash
 SQL=$(az sql server list -g rg-court-moderator --query "[0].name" -o tsv)
@@ -68,10 +69,10 @@ az sql server firewall-rule delete -g rg-court-moderator -s "$SQL" -n operator-t
 `sqlcmd` here is the Go version (`brew install sqlcmd`); it signs in with your `az login`.
 
 ### 6. Twilio
-1. Buy a US number for the case.
+1. Use the shared platform number (`+12075315825`) for every case. There is no per-case number purchase; buy a number only once, for the platform.
 2. Register **A2P 10DLC**: a brand plus a campaign under a Messaging Service, and add the number to that service. This takes days to weeks, and carriers filter unregistered traffic, so start early.
 3. On the Messaging Service (or the number), set **"A message comes in"** to Webhook, `POST`, `https://moderator.heathrobotics.io/sms/inbound`.
-4. Text the case number from one party's phone; it should arrive (moderated) on the other's.
+4. Text the platform number from one party's phone; it should arrive (moderated) on the other's.
 
 ### 7. Prove the Claude schema against the live API (once)
 ```bash

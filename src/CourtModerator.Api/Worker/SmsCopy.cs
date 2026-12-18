@@ -1,3 +1,5 @@
+using CourtModerator.Api.Inbound;
+
 namespace CourtModerator.Api.Worker;
 
 /// <summary>
@@ -6,6 +8,65 @@ namespace CourtModerator.Api.Worker;
 /// </summary>
 public static class SmsCopy
 {
+    /// <summary>
+    /// Body of a relayed text. All cases share one platform number, so the recipient needs to see
+    /// who wrote it.
+    /// </summary>
+    public static string Relay(string senderName, string text) => $"{senderName}: {text}";
+
+    // ── Shared-number routing ──
+
+    /// <summary>
+    /// Asks which person a text is for. Names shared by several options get the case ID appended so
+    /// the options stay distinguishable.
+    /// </summary>
+    public static string WhichPerson(IReadOnlyList<CaseOption> ordered)
+    {
+        var labels = ordered
+            .Select((o, i) => ordered.Count(x => string.Equals(x.OtherName, o.OtherName, StringComparison.OrdinalIgnoreCase)) > 1
+                ? $"{i + 1}) {o.OtherName} (#{o.ShortId})"
+                : $"{i + 1}) {o.OtherName}")
+            .ToList();
+        var list = labels.Count == 1
+            ? labels[0]
+            : $"{string.Join(", ", labels.Take(labels.Count - 1))} or {labels[^1]}";
+        return $"Do you mean to send this message to {list}? Reply with the number or name.";
+    }
+
+    public static string NotJoinedYet(string name) =>
+        $"Court Moderator: {name} hasn't joined yet. Your message was not sent.";
+
+    public const string NoOpenCase =
+        "Court Moderator: you don't have an open case, so this message was not sent.";
+
+    public const string UnknownSender =
+        "Court Moderator: this number is for invited members. Learn more at portal.heathrobotics.io. Reply STOP to opt out.";
+
+    public const string RoutingExpired =
+        "Court Moderator: your earlier message wasn't sent because we didn't hear which person it was for.";
+
+    public const string RoutingAbandoned =
+        "Court Moderator: your earlier message wasn't sent because you sent a new one before choosing a person.";
+
+    public static string EmptyAfterPrefix(string name) =>
+        $"Court Moderator: your message to {name} was empty, so nothing was sent.";
+
+    /// <summary>Appended to <see cref="HelpMenu"/> for users with two or more active cases.</summary>
+    public const string HelpMultiCaseSuffix =
+        " To pick a person, start with #<case ID> or their name and a colon.";
+
+    public const string JoinInvalid =
+        "Court Moderator: that join code isn't valid. Ask for a new one.";
+
+    public const string OptInConfirmation =
+        "Court Moderator: you're signed up for case messages. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to opt out.";
+
+    public static string JoinedNotice(string name, string shortId) =>
+        $"Court Moderator: {name} joined your case #{shortId}.";
+
+    public static string SignInCode(string code) =>
+        $"Court Moderator: your sign-in code is {code}. It expires in 10 minutes. If you didn't request it, ignore this text.";
+
     // ── Delivery receipts: every sender is told whether each relayed message arrived. ──
 
     /// <summary>Sent to the sender once the carrier confirms the relay reached the recipient.</summary>

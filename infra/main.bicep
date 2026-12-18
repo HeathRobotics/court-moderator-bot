@@ -213,6 +213,8 @@ resource api 'Microsoft.App/containerApps@2025-07-01' = if (deployApp) {
             { name: 'Twilio__AuthToken', secretRef: secretNames.twilioAuthToken }
             // Twilio signs the public URL; the app must validate against it, not the internal one.
             { name: 'Twilio__WebhookBaseUrl', value: 'https://${customDomain}' }
+            // The one shared number every case texts from; not a secret.
+            { name: 'Twilio__PlatformNumber', value: '+12075315825' }
             { name: 'Anthropic__ApiKey', secretRef: secretNames.anthropicApiKey }
           ]
           probes: [

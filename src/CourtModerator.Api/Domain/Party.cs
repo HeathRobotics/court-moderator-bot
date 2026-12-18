@@ -7,6 +7,8 @@ public class Party
     public string DisplayName { get; set; } = string.Empty;
     public string PhoneE164 { get; set; } = string.Empty;
     public PartyRole Role { get; set; }
+    public Guid? UserId { get; set; }
 
     public Case? Case { get; set; }
+    public User? User { get; set; }
 }

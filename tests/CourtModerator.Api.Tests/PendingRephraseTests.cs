@@ -27,6 +27,7 @@ public sealed class PendingRephraseTests : IDisposable
         {
             Id = _caseId,
             CreatedAt = DateTimeOffset.UtcNow,
+            ShortId = "1005",
             Parties =
             [
                 new Party { Id = _sender, CaseId = _caseId, PhoneE164 = "+1", Role = PartyRole.Inviter },

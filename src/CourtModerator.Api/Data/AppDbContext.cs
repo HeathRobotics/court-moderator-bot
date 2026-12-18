@@ -15,6 +15,15 @@ public class AppDbContext : DbContext
     public DbSet<ModerationDecision> ModerationDecisions => Set<ModerationDecision>();
     public DbSet<ProcessedInboundSid> ProcessedInboundSids => Set<ProcessedInboundSid>();
     public DbSet<AuditEntry> AuditEntries => Set<AuditEntry>();
+    public DbSet<User> Users => Set<User>();
+    public DbSet<ConsentRecord> ConsentRecords => Set<ConsentRecord>();
+    public DbSet<InvitationCode> InvitationCodes => Set<InvitationCode>();
+    public DbSet<JoinCode> JoinCodes => Set<JoinCode>();
+    public DbSet<PendingRouting> PendingRoutings => Set<PendingRouting>();
+    public DbSet<RoutingLogEntry> RoutingLog => Set<RoutingLogEntry>();
+    public DbSet<OtpChallenge> OtpChallenges => Set<OtpChallenge>();
+    public DbSet<UnknownSenderReply> UnknownSenderReplies => Set<UnknownSenderReply>();
+    public DbSet<JoinAttempt> JoinAttempts => Set<JoinAttempt>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
@@ -25,6 +34,10 @@ public class AppDbContext : DbContext
         {
             e.HasKey(c => c.Id);
             e.Property(c => c.Status).HasConversion<string>();
+            e.Property(c => c.ShortId).HasMaxLength(4);
+            e.HasIndex(c => c.ShortId)
+                .IsUnique()
+                .HasFilter("[Status] <> 'Closed'");
             e.HasMany(c => c.Parties)
                 .WithOne(p => p.Case)
                 .HasForeignKey(p => p.CaseId);
@@ -38,15 +51,23 @@ public class AppDbContext : DbContext
         {
             e.HasKey(p => p.Id);
             e.Property(p => p.Role).HasConversion<string>();
+            e.HasOne(p => p.User)
+                .WithMany()
+                .HasForeignKey(p => p.UserId)
+                .OnDelete(DeleteBehavior.Restrict)
+                .IsRequired(false);
+            e.HasIndex(p => new { p.CaseId, p.UserId })
+                .IsUnique()
+                .HasFilter("[UserId] IS NOT NULL");
         });
 
         modelBuilder.Entity<ProcessedInboundSid>(e => e.HasKey(x => x.Sid));
 
-        // CaseNumber — unique index on TwilioNumberE164
+        // CaseNumber — non-unique index: many cases share the platform number
         modelBuilder.Entity<CaseNumber>(e =>
         {
             e.HasKey(n => n.Id);
-            e.HasIndex(n => n.TwilioNumberE164).IsUnique();
+            e.HasIndex(n => n.TwilioNumberE164);
         });
 
         // Message — filtered unique index on ProviderMessageSid (non-null only)
@@ -95,6 +116,38 @@ public class AppDbContext : DbContext
             e.Property(a => a.Hash).IsRequired();
             e.Property(a => a.CreatedAt).IsRequired();
             e.HasIndex(a => a.CaseId);
+        });
+
+        modelBuilder.Entity<User>(e =>
+        {
+            e.HasKey(u => u.Id);
+            e.HasIndex(u => u.PhoneE164).IsUnique();
+        });
+
+        modelBuilder.Entity<ConsentRecord>(e => e.HasKey(c => c.Id));
+        modelBuilder.Entity<InvitationCode>(e => e.HasKey(c => c.Code));
+        modelBuilder.Entity<JoinCode>(e => e.HasKey(c => c.Code));
+        modelBuilder.Entity<PendingRouting>(e => e.HasKey(p => p.Id));
+
+        modelBuilder.Entity<RoutingLogEntry>(e =>
+        {
+            e.HasKey(r => r.Id);
+            e.Property(r => r.Id).ValueGeneratedOnAdd();
+            e.HasIndex(r => r.UserId);
+        });
+
+        modelBuilder.Entity<OtpChallenge>(e =>
+        {
+            e.HasKey(o => o.Id);
+            e.HasIndex(o => new { o.PhoneE164, o.CreatedAt });
+        });
+
+        modelBuilder.Entity<UnknownSenderReply>(e => e.HasKey(r => r.PhoneE164));
+
+        modelBuilder.Entity<JoinAttempt>(e =>
+        {
+            e.HasKey(a => a.Id);
+            e.HasIndex(a => new { a.PhoneE164, a.At });
         });
     }
 }

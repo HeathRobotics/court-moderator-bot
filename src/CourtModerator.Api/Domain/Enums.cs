@@ -3,7 +3,8 @@ namespace CourtModerator.Api.Domain;
 public enum CaseStatus
 {
     Active,
-    Closed
+    Closed,
+    Pending
 }
 
 public enum PartyRole

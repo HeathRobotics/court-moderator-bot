@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261216142812_AddCarrierStatus";
+    public override string LastMigrationId => "20261217222353_AddJoinAttempts";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -36,11 +36,23 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTimeOffset>("CreatedAt")
                     .HasColumnType("datetimeoffset");
 
+                b.Property<Guid?>("CreatedByUserId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("ShortId")
+                    .IsRequired()
+                    .HasMaxLength(4)
+                    .HasColumnType("nvarchar(4)");
+
                 b.Property<string>("Status")
                     .IsRequired()
                     .HasColumnType("nvarchar(max)");
 
                 b.HasKey("Id");
+
+                b.HasIndex("ShortId")
+                    .IsUnique()
+                    .HasFilter("[Status] <> 'Closed'");
 
                 b.ToTable("Cases");
             });
@@ -67,10 +79,118 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("CaseId")
                     .IsUnique();
 
-                b.HasIndex("TwilioNumberE164")
-                    .IsUnique();
+                b.HasIndex("TwilioNumberE164");
 
                 b.ToTable("CaseNumbers");
+            });
+
+        modelBuilder.Entity("CourtModerator.Api.Domain.ConsentRecord", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<DateTimeOffset>("At")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<string>("ClientIp")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("ConsentTextVersion")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("Method")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("UserAgent")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<Guid>("UserId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.HasKey("Id");
+
+                b.ToTable("ConsentRecords");
+            });
+
+        modelBuilder.Entity("CourtModerator.Api.Domain.InvitationCode", b =>
+            {
+                b.Property<string>("Code")
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<Guid?>("CaseId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<DateTimeOffset>("ExpiresAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<string>("Note")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTimeOffset?>("UsedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<Guid?>("UsedByUserId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.HasKey("Code");
+
+                b.ToTable("InvitationCodes");
+            });
+
+        modelBuilder.Entity("CourtModerator.Api.Domain.JoinAttempt", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
+
+                b.Property<DateTimeOffset>("At")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<string>("PhoneE164")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<bool>("Succeeded")
+                    .HasColumnType("bit");
+
+                b.HasKey("Id");
+
+                b.HasIndex("PhoneE164", "At");
+
+                b.ToTable("JoinAttempts");
+            });
+
+        modelBuilder.Entity("CourtModerator.Api.Domain.JoinCode", b =>
+            {
+                b.Property<string>("Code")
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<Guid>("CaseId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<DateTimeOffset>("ExpiresAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<DateTimeOffset?>("RevokedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<DateTimeOffset?>("UsedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.HasKey("Code");
+
+                b.ToTable("JoinCodes");
             });
 
         modelBuilder.Entity("CourtModerator.Api.Domain.Message", b =>
@@ -123,6 +243,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<DateTimeOffset?>("RephraseResolvedAt")
                     .HasColumnType("datetimeoffset");
+
+                b.Property<string>("RoutedBy")
+                    .HasColumnType("nvarchar(max)");
 
                 b.Property<string>("Tier")
                     .HasColumnType("nvarchar(max)");
@@ -190,6 +313,49 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("ModerationDecisions");
             });
 
+        modelBuilder.Entity("CourtModerator.Api.Domain.OtpChallenge", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("ClientIp")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("CodeHash")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTimeOffset?>("ConsumedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<DateTimeOffset>("ExpiresAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<int>("FailedAttempts")
+                    .HasColumnType("int");
+
+                b.Property<string>("PhoneE164")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("Purpose")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("SignupJson")
+                    .HasColumnType("nvarchar(max)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("PhoneE164", "CreatedAt");
+
+                b.ToTable("OtpChallenges");
+            });
+
         modelBuilder.Entity("CourtModerator.Api.Domain.Party", b =>
             {
                 b.Property<Guid>("Id")
@@ -211,11 +377,70 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("nvarchar(max)");
 
+                b.Property<Guid?>("UserId")
+                    .HasColumnType("uniqueidentifier");
+
                 b.HasKey("Id");
 
-                b.HasIndex("CaseId");
+                b.HasIndex("UserId");
+
+                b.HasIndex("CaseId", "UserId")
+                    .IsUnique()
+                    .HasFilter("[UserId] IS NOT NULL");
 
                 b.ToTable("Parties");
+            });
+
+        modelBuilder.Entity("CourtModerator.Api.Domain.PendingRouting", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("Body")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTimeOffset>("ExpiresAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<string>("FromE164")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("MessageSid")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("OptionCaseIdsJson")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<bool>("Reasked")
+                    .HasColumnType("bit");
+
+                b.Property<DateTimeOffset>("ReceivedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<string>("Resolution")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTimeOffset?>("ResolvedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<Guid?>("RoutedCaseId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<string>("ToE164")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<Guid>("UserId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.HasKey("Id");
+
+                b.ToTable("PendingRoutings");
             });
 
         modelBuilder.Entity("CourtModerator.Api.Domain.ProcessedInboundSid", b =>
@@ -232,6 +457,73 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Sid");
 
                 b.ToTable("ProcessedInboundSids");
+            });
+
+        modelBuilder.Entity("CourtModerator.Api.Domain.RoutingLogEntry", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
+
+                b.Property<DateTimeOffset>("At")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<string>("EventType")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("PayloadJson")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<Guid>("UserId")
+                    .HasColumnType("uniqueidentifier");
+
+                b.HasKey("Id");
+
+                b.HasIndex("UserId");
+
+                b.ToTable("RoutingLog");
+            });
+
+        modelBuilder.Entity("CourtModerator.Api.Domain.UnknownSenderReply", b =>
+            {
+                b.Property<string>("PhoneE164")
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<DateTimeOffset>("LastRepliedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.HasKey("PhoneE164");
+
+                b.ToTable("UnknownSenderReplies");
+            });
+
+        modelBuilder.Entity("CourtModerator.Api.Domain.User", b =>
+            {
+                b.Property<Guid>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("uniqueidentifier");
+
+                b.Property<DateTimeOffset>("CreatedAt")
+                    .HasColumnType("datetimeoffset");
+
+                b.Property<string>("DisplayName")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("PhoneE164")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(450)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("PhoneE164")
+                    .IsUnique();
+
+                b.ToTable("Users");
             });
 
         modelBuilder.Entity("CourtModerator.Api.Floor.AuditEntry", b =>
@@ -324,7 +616,14 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .OnDelete(DeleteBehavior.Cascade)
                     .IsRequired();
 
+                b.HasOne("CourtModerator.Api.Domain.User", "User")
+                    .WithMany()
+                    .HasForeignKey("UserId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
                 b.Navigation("Case");
+
+                b.Navigation("User");
             });
 
         modelBuilder.Entity("CourtModerator.Api.Domain.Case", b =>

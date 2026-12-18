@@ -18,6 +18,15 @@ public static class CommandParser
         "STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "START", "UNSTOP", "INFO", "HELP",
     };
 
+    /// <summary>Twilio's opt-out keywords (case-insensitive, whole trimmed body).</summary>
+    public static readonly IReadOnlySet<string> OptOutKeywords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "STOP", "STOPALL", "UNSUBSCRIBE", "CANCEL", "END", "QUIT",
+    };
+
+    /// <summary>True when the text is an opt-out keyword: nothing may be texted back.</summary>
+    public static bool IsOptOut(string body) => OptOutKeywords.Contains(body.Trim());
+
     /// <summary>True for keywords answered with the help menu (HELP, INFO).</summary>
     public static bool IsHelp(string body)
     {

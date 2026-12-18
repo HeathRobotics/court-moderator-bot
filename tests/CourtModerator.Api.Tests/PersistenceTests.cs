@@ -36,6 +36,7 @@ public sealed class PersistenceTests : IDisposable
             Id = caseId,
             CreatedAt = new DateTimeOffset(2024, 1, 15, 10, 0, 0, TimeSpan.Zero),
             Status = CaseStatus.Active,
+            ShortId = "1001",
             Parties = new List<Party>
             {
                 new Party
@@ -108,6 +109,7 @@ public sealed class PersistenceTests : IDisposable
             Id = caseId,
             CreatedAt = DateTimeOffset.UtcNow,
             Status = CaseStatus.Active,
+            ShortId = "1002",
             Parties = new List<Party>
             {
                 new Party { Id = party1Id, CaseId = caseId, DisplayName = "P1", PhoneE164 = "+15550000001", Role = PartyRole.Inviter },
@@ -151,6 +153,86 @@ public sealed class PersistenceTests : IDisposable
         );
 
         await Assert.ThrowsAnyAsync<Exception>(() => _db.SaveChangesAsync());
+    }
+
+    private static Case NewCase(string shortId, CaseStatus status = CaseStatus.Active, Guid? userId = null)
+    {
+        var id = Guid.NewGuid();
+        return new Case
+        {
+            Id = id,
+            CreatedAt = DateTimeOffset.UtcNow,
+            Status = status,
+            ShortId = shortId,
+            Parties = userId is null
+                ? new List<Party>()
+                : new List<Party>
+                {
+                    new Party { Id = Guid.NewGuid(), CaseId = id, DisplayName = "P", PhoneE164 = "+15550000001", Role = PartyRole.Inviter, UserId = userId }
+                }
+        };
+    }
+
+    [Fact]
+    public async Task UserCanBePartyInTwoCases()
+    {
+        var user = new User { Id = Guid.NewGuid(), PhoneE164 = "+15550000001", DisplayName = "P", CreatedAt = DateTimeOffset.UtcNow };
+        _db.Users.Add(user);
+        _db.Cases.AddRange(NewCase("2001", userId: user.Id), NewCase("2002", userId: user.Id));
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        Assert.Equal(2, _db.Parties.Count(p => p.UserId == user.Id));
+    }
+
+    [Fact]
+    public async Task UserCannotBeBothPartiesInOneCase()
+    {
+        var user = new User { Id = Guid.NewGuid(), PhoneE164 = "+15550000001", DisplayName = "P", CreatedAt = DateTimeOffset.UtcNow };
+        _db.Users.Add(user);
+        var c = NewCase("2003", userId: user.Id);
+        c.Parties.Add(new Party { Id = Guid.NewGuid(), CaseId = c.Id, DisplayName = "Q", PhoneE164 = "+15550000002", Role = PartyRole.Invitee, UserId = user.Id });
+        _db.Cases.Add(c);
+
+        await Assert.ThrowsAsync<DbUpdateException>(() => _db.SaveChangesAsync());
+    }
+
+    [Fact]
+    public async Task TwoCasesCanShareThePlatformNumber()
+    {
+        foreach (var shortId in new[] { "2004", "2005" })
+        {
+            var c = NewCase(shortId);
+            c.Number = new CaseNumber { Id = Guid.NewGuid(), CaseId = c.Id, TwilioNumberE164 = "+15550001000", MessagingServiceSid = "MGtest" };
+            _db.Cases.Add(c);
+        }
+
+        await _db.SaveChangesAsync();
+        Assert.Equal(2, _db.CaseNumbers.Count(n => n.TwilioNumberE164 == "+15550001000"));
+    }
+
+    [Fact]
+    public async Task ShortIdIsUniqueAmongOpenCases()
+    {
+        _db.Cases.AddRange(NewCase("4821"), NewCase("4821"));
+        await Assert.ThrowsAsync<DbUpdateException>(() => _db.SaveChangesAsync());
+    }
+
+    [Fact]
+    public async Task ShortIdCanBeReusedOnceCaseIsClosed()
+    {
+        _db.Cases.AddRange(NewCase("4821", CaseStatus.Closed), NewCase("4821"));
+        await _db.SaveChangesAsync();
+        Assert.Equal(2, _db.Cases.Count(c => c.ShortId == "4821"));
+    }
+
+    [Fact]
+    public void SnapshotIncludesRoutedBy()
+    {
+        var message = new Message { Id = Guid.NewGuid(), CaseId = Guid.NewGuid(), FromPartyId = Guid.NewGuid(), RoutedBy = "name" };
+        var snapshot = CourtModerator.Api.Floor.MessageSnapshot.Build(message, null);
+        Assert.Equal("name", snapshot["routedBy"]);
+        Assert.Contains("routedBy", SnapshotAssert.SnapshotFields);
     }
 
     public void Dispose()
