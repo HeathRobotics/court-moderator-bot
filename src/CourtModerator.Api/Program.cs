@@ -54,8 +54,21 @@ builder.Services.AddSingleton<IRelayQueue, ChannelRelayQueue>();
 
 builder.Services.AddScoped<CourtModerator.Api.Cases.CaseMembership>();
 builder.Services.AddScoped<RephraseHandler>();
+builder.Services.AddScoped<CourtModerator.Api.Auth.OtpService>();
 builder.Services.AddScoped<DecisionApplier>();
 builder.Services.AddHostedService<ModerationWorker>();
+
+// Behind the Container Apps ingress, which appends the real client address as the right-most
+// X-Forwarded-For value: trust exactly one hop so per-IP limits and consent IPs are the client's.
+builder.Services.Configure<Microsoft.AspNetCore.Builder.ForwardedHeadersOptions>(o =>
+{
+    o.ForwardedHeaders = Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedFor
+        | Microsoft.AspNetCore.HttpOverrides.ForwardedHeaders.XForwardedProto;
+    o.ForwardLimit = 1;
+    o.KnownIPNetworks.Clear();
+    o.KnownProxies.Clear();
+});
+builder.Services.AddPortalAuth(builder.Configuration);
 
 var app = builder.Build();
 
@@ -67,14 +80,20 @@ if (app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
     scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.Migrate();
 }
 
+// First, so every later component sees the client's address (see the options above).
+app.UseForwardedHeaders();
+
 // Public pages (wwwroot): home, sign-up, privacy policy and terms, served at extensionless paths
 // because A2P 10DLC campaign reviewers are given these exact URLs.
 app.UsePublicPages();
 app.UseStaticFiles();
+app.UseAuthentication();
+app.UseAuthorization();
 
 app.MapGet("/health", () => "ok");
 app.MapSmsWebhook();
 app.MapSmsStatusWebhook();
+app.MapPortalApi();
 
 app.Run();
 

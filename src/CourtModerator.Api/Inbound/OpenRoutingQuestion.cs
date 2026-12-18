@@ -1,4 +1,5 @@
 using CourtModerator.Api.Data;
+using CourtModerator.Api.Domain;
 using CourtModerator.Api.Sms;
 using CourtModerator.Api.Worker;
 using Microsoft.EntityFrameworkCore;
@@ -36,12 +37,15 @@ public static class OpenRoutingQuestion
         if (open.Count == 0) return;
 
         var now = clock.GetUtcNow();
+        // A question another request resolved meanwhile (e.g. an answer routed it) is left alone.
+        var abandoned = new List<PendingRouting>();
         foreach (var held in open)
         {
-            held.ResolvedAt = now;
-            held.Resolution = "abandoned";
+            if (await PendingRoutingResolution.TryResolveAsync(db, held, "abandoned", now, null, ct))
+                abandoned.Add(held);
         }
-        await db.SaveChangesAsync(ct);
+        if (abandoned.Count == 0) return;
+        open = abandoned;
 
         foreach (var held in open)
         {

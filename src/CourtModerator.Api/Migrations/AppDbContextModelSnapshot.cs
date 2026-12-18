@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261217222353_AddJoinAttempts";
+    public override string LastMigrationId => "20261217224324_AddJoinAttemptIp";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -154,6 +154,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTimeOffset>("At")
                     .HasColumnType("datetimeoffset");
 
+                b.Property<string>("ClientIp")
+                    .HasColumnType("nvarchar(450)");
+
                 b.Property<string>("PhoneE164")
                     .IsRequired()
                     .HasColumnType("nvarchar(450)");
@@ -162,6 +165,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("bit");
 
                 b.HasKey("Id");
+
+                b.HasIndex("ClientIp", "At");
 
                 b.HasIndex("PhoneE164", "At");
 
@@ -558,6 +563,25 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("CaseId");
 
                 b.ToTable("AuditEntries");
+            });
+
+        modelBuilder.Entity("Microsoft.AspNetCore.DataProtection.EntityFrameworkCore.DataProtectionKey", b =>
+            {
+                var id = b.Property<int>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("int");
+
+                SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
+
+                b.Property<string>("FriendlyName")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("Xml")
+                    .HasColumnType("nvarchar(max)");
+
+                b.HasKey("Id");
+
+                b.ToTable("DataProtectionKeys");
             });
 
         modelBuilder.Entity("CourtModerator.Api.Domain.CaseNumber", b =>

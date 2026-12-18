@@ -290,7 +290,7 @@
 
 - [ ] **Step 1: Failing tests:**
   - `ConsentTextTests.SignupPageShowsTheRegisteredConsentExactly` — GET `/signup` HTML contains `ConsentText.Web` with `&` encoded as `&amp;`.
-  - `PhoneNumbersTests` — `"(603) 343-6597"`, `"603-343-6597"`, `"+1 603 343 6597"`, `"16033436597"` → `"+16033436597"`; `"343-6597"`, `"+44 20 7946 0000"`, `""`, `null` → `null`.
+  - `PhoneNumbersTests` — `"(207) 555-0142"`, `"207-555-0142"`, `"+1 207 555 0142"`, `"12075550142"` → `"+12075550142"`; `"555-0142"`, `"+44 20 7946 0000"`, `""`, `null` → `null`.
   - `OtpServiceTests` (FakeTimeProvider-style manual clock): `SendsSixDigitCodeWithRegisteredWording`; `StoresOnlyAHash` (stored `CodeHash` ≠ code, no 6-digit substring); `SecondRequestWithinAMinuteIsThrottled`; `SixthRequestInAnHourIsThrottled`; `TwentyFirstRequestFromOneIpIsThrottled`; `CorrectCodeVerifiesOnce`; `ExpiredCodeFails` (10 min + 1 s); `FiveWrongTriesVoidTheCode` (correct code afterwards → null).
   - `StartupSecretsTests.ProductionRequiresOtpKey`.
 - [ ] **Step 2–4:** fail → implement → pass.

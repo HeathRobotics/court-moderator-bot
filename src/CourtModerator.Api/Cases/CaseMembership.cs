@@ -1,8 +1,10 @@
+using CourtModerator.Api.Auth;
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Domain;
 using CourtModerator.Api.Floor;
 using CourtModerator.Api.Sms;
 using CourtModerator.Api.Worker;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -39,7 +41,8 @@ public sealed class CaseMembership(
             throw new InvalidOperationException("invalid invitation");
 
         var platformNumber = PlatformNumber;
-        var shortId = await NewShortIdAsync(ct);
+        var attempts = 0;
+        var shortId = await NewShortIdAsync(() => attempts++, ct);
         var @case = new Case
         {
             Id = Guid.NewGuid(),
@@ -79,7 +82,24 @@ public sealed class CaseMembership(
         invitation.UsedAt = now;
         invitation.CaseId = @case.Id;
         var code = await AddNewJoinCodeAsync(@case.Id, now, ct);
-        await db.SaveChangesAsync(ct);
+
+        // The pre-check above cannot stop a concurrent create taking the same short id before this
+        // save; the unique index catches it, and a fresh id is tried within the same attempt cap.
+        while (true)
+        {
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                break;
+            }
+            catch (DbUpdateException)
+            {
+                // Only a short-id collision is retried; any other failure propagates.
+                if (!await ShortIdTakenByAnotherCaseAsync(@case, ct)) throw;
+                shortId = await NewShortIdAsync(() => attempts++, ct);
+                @case.ShortId = shortId;
+            }
+        }
 
         await audit.AppendAsync(@case.Id, "case.created", new { inviterPartyId = inviterParty.Id, shortId }, ct);
         return new CreatedCase(@case, code);
@@ -109,26 +129,64 @@ public sealed class CaseMembership(
         return (JoinOutcome.Joined, @case, invitee);
     }
 
+    /// <summary>
+    /// Joins <paramref name="joiner"/> as the case's invitee. The join code and the invitee slot are
+    /// claimed with conditional updates in one transaction, so of two concurrent joins with the same
+    /// code exactly one wins; the loser gets <see cref="JoinOutcome.InvalidCode"/>, changes nothing
+    /// and is sent nothing. Ordering stays claim/save → floor → SMS.
+    /// </summary>
     public async Task<JoinResult> JoinAsync(User joiner, string joinCode, string consentMethod, CancellationToken ct)
     {
         var (outcome, @case, invitee) = await PreviewJoinAsync(joiner, joinCode, ct);
         if (outcome != JoinOutcome.Joined)
             return new JoinResult(outcome, outcome == JoinOutcome.AlreadyInCase ? @case : null);
 
-        var code = (await db.JoinCodes.FindAsync([joinCode], ct))!;
-        invitee!.UserId = joiner.Id;
-        invitee.PhoneE164 = joiner.PhoneE164;
-        @case!.Status = CaseStatus.Active;
-        code.UsedAt = clock.GetUtcNow();
-        await db.SaveChangesAsync(ct);
+        var now = clock.GetUtcNow();
+        await using (var tx = await db.Database.BeginTransactionAsync(ct))
+        {
+            var codeClaimed = await db.JoinCodes
+                .Where(c => c.Code == joinCode && c.UsedAt == null && c.RevokedAt == null)
+                .ExecuteUpdateAsync(s => s.SetProperty(c => c.UsedAt, now), ct);
+            var slotClaimed = codeClaimed == 1 && await db.Parties
+                .Where(p => p.Id == invitee!.Id && p.UserId == null)
+                .ExecuteUpdateAsync(s => s
+                    .SetProperty(p => p.UserId, joiner.Id)
+                    .SetProperty(p => p.PhoneE164, joiner.PhoneE164), ct) == 1;
+            if (!slotClaimed)
+            {
+                // Lost a race: another join used the code or took the slot after the preview.
+                await tx.RollbackAsync(ct);
+                await ReloadAsync(@case!, invitee!, joinCode, ct);
+                return new JoinResult(JoinOutcome.InvalidCode);
+            }
 
-        await audit.AppendAsync(@case.Id, "case.joined", new { inviteePartyId = invitee.Id, consentMethod }, ct);
+            // Keep the tracked copies in step with the claimed rows.
+            var code = (await db.JoinCodes.FindAsync([joinCode], ct))!;
+            code.UsedAt = now;
+            invitee!.UserId = joiner.Id;
+            invitee.PhoneE164 = joiner.PhoneE164;
+            @case!.Status = CaseStatus.Active;
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+
+        await audit.AppendAsync(@case.Id, "case.joined",
+            new { inviteePartyId = invitee.Id, consentMethod, consentTextVersion = ConsentText.Version }, ct);
 
         var from = @case.Number?.TwilioNumberE164 is { Length: > 0 } n ? n : PlatformNumber;
         var inviter = @case.Parties.First(p => p.Role == PartyRole.Inviter);
         await NotifyAsync(from, joiner.PhoneE164, SmsCopy.OptInConfirmation, ct);
         await NotifyAsync(from, inviter.PhoneE164, SmsCopy.JoinedNotice(invitee.DisplayName, @case.ShortId), ct);
         return new JoinResult(JoinOutcome.Joined, @case);
+    }
+
+    /// <summary>Refreshes tracked copies a lost join race left stale, so they never get written back.</summary>
+    private async Task ReloadAsync(Case @case, Party invitee, string joinCode, CancellationToken ct)
+    {
+        await db.Entry(@case).ReloadAsync(ct);
+        await db.Entry(invitee).ReloadAsync(ct);
+        if (db.JoinCodes.Local.FirstOrDefault(c => c.Code == joinCode) is { } code)
+            await db.Entry(code).ReloadAsync(ct);
     }
 
     /// <summary>Revokes the case's live join codes and issues a new one. Only the inviter of a Pending case may ask.</summary>
@@ -159,9 +217,10 @@ public sealed class CaseMembership(
         return code;
     }
 
-    private async Task<string> NewShortIdAsync(CancellationToken ct)
+    /// <summary>Picks an unused short id; <paramref name="nextAttempt"/> counts attempts across retries.</summary>
+    private async Task<string> NewShortIdAsync(Func<int> nextAttempt, CancellationToken ct)
     {
-        for (var i = 0; i < ShortIdAttempts; i++)
+        while (nextAttempt() < ShortIdAttempts)
         {
             var candidate = CodeGenerator.ShortId();
             if (!await db.Cases.AnyAsync(c => c.ShortId == candidate && c.Status != CaseStatus.Closed, ct))
@@ -169,6 +228,10 @@ public sealed class CaseMembership(
         }
         throw new InvalidOperationException("could not allocate a case short id");
     }
+
+    private Task<bool> ShortIdTakenByAnotherCaseAsync(Case @case, CancellationToken ct) =>
+        db.Cases.AsNoTracking().AnyAsync(
+            c => c.ShortId == @case.ShortId && c.Status != CaseStatus.Closed && c.Id != @case.Id, ct);
 
     private async Task NotifyAsync(string from, string to, string body, CancellationToken ct)
     {

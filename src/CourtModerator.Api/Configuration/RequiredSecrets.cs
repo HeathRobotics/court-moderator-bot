@@ -14,6 +14,7 @@ public sealed class RequiredSecrets
 {
     public const string TwilioAuthTokenKey = "Twilio:AuthToken";
     public const string AnthropicApiKeyKey = "Anthropic:ApiKey";
+    public const string OtpKeyKey = "Auth:OtpKey";
     public const string ConnectionStringKey = "ConnectionStrings:Default";
 
     public IReadOnlyDictionary<string, string?> Values { get; set; } = new Dictionary<string, string?>();
@@ -47,6 +48,7 @@ public static class RequiredSecretsExtensions
             {
                 [RequiredSecrets.TwilioAuthTokenKey] = cfg[RequiredSecrets.TwilioAuthTokenKey],
                 [RequiredSecrets.AnthropicApiKeyKey] = cfg[RequiredSecrets.AnthropicApiKeyKey],
+                [RequiredSecrets.OtpKeyKey] = cfg[RequiredSecrets.OtpKeyKey],
                 [RequiredSecrets.ConnectionStringKey] = cfg[RequiredSecrets.ConnectionStringKey],
             })
             .ValidateOnStart();

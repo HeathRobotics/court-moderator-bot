@@ -74,6 +74,8 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
 
     public CapturingRelayQueue Queue { get; } = new CapturingRelayQueue();
     public FailingSaveInterceptor FailingSave { get; } = new();
+    public CourtModerator.Api.Tests.Fakes.CommandHookInterceptor CommandHook { get; } = new();
+    public CourtModerator.Api.Tests.Fakes.SavingHookInterceptor SavingHook { get; } = new();
     public CourtModerator.Api.Tests.Fakes.FakeSmsSender Sms { get; } = new();
 
     // Seeded data, set during ConfigureWebHost
@@ -132,7 +134,7 @@ internal sealed class SmsWebhookFactory : WebApplicationFactory<Program>, IDispo
             // Build options directly from the shared connection and register as a singleton
             var sqliteOptions = new DbContextOptionsBuilder<AppDbContext>()
                 .UseSqlite(_connection)
-                .AddInterceptors(FailingSave)
+                .AddInterceptors(FailingSave, SavingHook, CommandHook)
                 .Options;
             services.AddSingleton(sqliteOptions);
             services.AddScoped<AppDbContext>(sp =>
@@ -1438,5 +1440,151 @@ public sealed class SmsWebhookTests : IAsyncLifetime
 
         await using var db2 = CreateDbContext();
         Assert.Equal(CaseStatus.Active, (await db2.Cases.SingleAsync(c => c.ShortId == "4821")).Status);
+    }
+
+    // ── Races (simulated deterministically) ──────────────────────────────
+
+    /// <summary>
+    /// Another request resolves the question just before this request's next write to
+    /// PendingRoutings, through the same connection and transaction.
+    /// </summary>
+    private void ResolveConcurrentlyBeforeNextRoutingUpdate(Guid pendingRoutingId, string resolution) =>
+        ResolveConcurrently(sql => sql.Contains("UPDATE \"PendingRoutings\"", StringComparison.Ordinal), pendingRoutingId, resolution);
+
+    /// <summary>
+    /// Another request resolves (and commits) the question just before the answer path looks up
+    /// the user's open rephrase offer, i.e. after the question was loaded and before the route is
+    /// written. Running outside any transaction, the write is committed as a racing request's is.
+    /// </summary>
+    private void ResolveConcurrentlyBeforeOfferLookup(Guid pendingRoutingId, string resolution) =>
+        ResolveConcurrently(
+            sql => sql.Contains("FROM \"Messages\"", StringComparison.Ordinal) && sql.Contains("JOIN \"Parties\"", StringComparison.Ordinal),
+            pendingRoutingId, resolution);
+
+    private void ResolveConcurrently(Func<string, bool> before, Guid pendingRoutingId, string resolution)
+    {
+        _factory.CommandHook.Arm(before, async command =>
+        {
+            await using var race = command.Connection!.CreateCommand();
+            race.Transaction = command.Transaction;
+            race.CommandText = "UPDATE \"PendingRoutings\" SET \"ResolvedAt\" = $at, \"Resolution\" = $resolution WHERE \"Id\" = $id";
+            race.Parameters.Add(new SqliteParameter("$at", DateTimeOffset.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFFzzz")));
+            race.Parameters.Add(new SqliteParameter("$resolution", resolution));
+            race.Parameters.Add(new SqliteParameter("$id", pendingRoutingId.ToString().ToUpperInvariant()));
+            Assert.Equal(1, await race.ExecuteNonQueryAsync());
+        });
+    }
+
+    [Fact]
+    public async Task DuplicateOpenQuestionsTellTheSenderTheOlderTextWasNotSent()
+    {
+        await _factory.SeedMultiCaseAsync();
+        await FromAAsync("first text", "SM_dup_1");
+        // A concurrent second text also asked, so two questions are open.
+        await using (var db = CreateDbContext())
+        {
+            var first = await db.PendingRoutings.SingleAsync();
+            db.PendingRoutings.Add(new PendingRouting
+            {
+                Id = Guid.NewGuid(), UserId = _factory.UserAId, Body = "second text", MessageSid = "SM_dup_2",
+                FromE164 = _factory.PartyAPhone, ToE164 = _factory.TwilioNumber,
+                ReceivedAt = first.ReceivedAt.AddSeconds(1), ExpiresAt = first.ExpiresAt.AddSeconds(1),
+                OptionCaseIdsJson = first.OptionCaseIdsJson,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await FromAAsync("1", "SM_dup_answer");
+
+        var abandoned = Assert.Single(_factory.Sms.Sent, s => s.Body == SmsCopy.RoutingAbandoned);
+        Assert.Equal(_factory.PartyAPhone, abandoned.To);
+        Assert.Equal(_factory.TwilioNumber, abandoned.From);
+        var routings = await RoutingsAsync();
+        Assert.Equal(["abandoned", "routed"], routings.Select(r => r.Resolution));
+        await using var db2 = CreateDbContext();
+        Assert.Equal("second text", (await db2.Messages.SingleAsync()).OriginalText);
+        Assert.Equal(["routing.asked", "routing.abandoned", "routing.answered"], await RoutingEventsAsync());
+    }
+
+    [Fact]
+    public async Task AnswerToAQuestionResolvedConcurrentlyIsNotRelayed()
+    {
+        await _factory.SeedMultiCaseAsync();
+        await FromAAsync("running late", "SM_race_held");
+        var held = Assert.Single(await RoutingsAsync());
+        ResolveConcurrentlyBeforeOfferLookup(held.Id, "abandoned");
+
+        await FromAAsync("2", "SM_race_answer");
+
+        Assert.True(_factory.CommandHook.Fired);
+        Assert.Empty(_factory.Queue.Jobs);
+        Assert.Single(_factory.Sms.Sent); // only the question
+        await using var db = CreateDbContext();
+        Assert.Equal(0, await db.Messages.CountAsync());
+        Assert.Equal("abandoned", (await db.PendingRoutings.SingleAsync()).Resolution);
+        Assert.True(await db.ProcessedInboundSids.AnyAsync(p => p.Sid == "SM_race_answer"));
+    }
+
+    [Fact]
+    public async Task AbandoningAQuestionRoutedConcurrentlySendsNoNotice()
+    {
+        await _factory.SeedMultiCaseAsync();
+        await FromAAsync("running late", "SM_race2_held");
+        var held = Assert.Single(await RoutingsAsync());
+        ResolveConcurrentlyBeforeNextRoutingUpdate(held.Id, "routed");
+
+        await FromAAsync("this is a longer text that is not an answer", "SM_race2_new");
+
+        Assert.True(_factory.CommandHook.Fired);
+        Assert.DoesNotContain(_factory.Sms.Sent, s => s.Body == SmsCopy.RoutingAbandoned);
+        var routings = await RoutingsAsync();
+        Assert.Equal("routed", routings[0].Resolution);
+        // The new text is still handled as a new text: it gets its own question.
+        Assert.Equal("SM_race2_new", routings[1].MessageSid);
+        Assert.Equal(2, _factory.Sms.Sent.Count(s => s.Body == WhichPersonAB));
+    }
+
+    [Fact]
+    public async Task ExpiringAQuestionResolvedConcurrentlySendsNoNotice()
+    {
+        await _factory.SeedMultiCaseAsync();
+        await FromAAsync("running late", "SM_race3_held");
+        await using (var db = CreateDbContext())
+        {
+            var open = await db.PendingRoutings.SingleAsync();
+            open.ExpiresAt = DateTimeOffset.UtcNow.AddMinutes(-1);
+            await db.SaveChangesAsync();
+        }
+        var held = Assert.Single(await RoutingsAsync());
+        ResolveConcurrentlyBeforeNextRoutingUpdate(held.Id, "routed");
+
+        await FromAAsync("this is a longer text that is not an answer", "SM_race3_new");
+
+        Assert.True(_factory.CommandHook.Fired);
+        Assert.DoesNotContain(_factory.Sms.Sent, s => s.Body == SmsCopy.RoutingExpired);
+        Assert.Equal("routed", (await RoutingsAsync())[0].Resolution);
+        Assert.DoesNotContain("routing.expired", await RoutingEventsAsync());
+    }
+
+    [Fact]
+    public async Task ConcurrentFirstTextsFromAnUnknownPhoneDoNotFail()
+    {
+        // The racing first text records the reply row after this request found none.
+        _factory.SavingHook.Arm(
+            ctx => ctx.ChangeTracker.Entries<UnknownSenderReply>().Any(e => e.State == EntityState.Added),
+            async _ =>
+            {
+                await using var other = CreateDbContext();
+                other.UnknownSenderReplies.Add(new UnknownSenderReply { PhoneE164 = _factory.UnknownPhone, LastRepliedAt = DateTimeOffset.UtcNow });
+                await other.SaveChangesAsync();
+            });
+
+        await TextAsync(_factory.UnknownPhone, "hi", "SM_unknown_race");
+
+        Assert.True(_factory.SavingHook.Fired);
+        Assert.Empty(_factory.Sms.Sent); // the racing request replied; this one is not due
+        await using var db = CreateDbContext();
+        Assert.True(await db.ProcessedInboundSids.AnyAsync(p => p.Sid == "SM_unknown_race" && p.CaseId == Guid.Empty));
+        Assert.Single(await db.UnknownSenderReplies.ToListAsync());
     }
 }

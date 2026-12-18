@@ -7,4 +7,6 @@ public class JoinAttempt
     public string PhoneE164 { get; set; } = string.Empty;
     public DateTimeOffset At { get; set; }
     public bool Succeeded { get; set; }
+    /// <summary>Client IP for web code checks; null for SMS JOIN attempts.</summary>
+    public string? ClientIp { get; set; }
 }

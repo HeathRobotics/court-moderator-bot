@@ -81,7 +81,7 @@ public static class SmsCopy
         $"Not delivered to {recipientName}: a temporary problem on our end. Please try sending it again.";
 
     /// <summary>Plain-language reason for a Twilio / carrier error code.</summary>
-    private static string DeliveryProblem(int? errorCode) => errorCode switch
+    public static string DeliveryProblem(int? errorCode) => errorCode switch
     {
         // Unregistered A2P 10DLC (30034) or unverified toll-free (30032) sending number.
         30034 or 30032 => "this number is still being registered with phone carriers. Please try again later.",

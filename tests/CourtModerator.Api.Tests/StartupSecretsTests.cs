@@ -22,12 +22,14 @@ public sealed class StartupSecretsTests
     {
         ["Twilio:AuthToken"] = "tok",
         ["Anthropic:ApiKey"] = "sk-ant-test",
+        ["Auth:OtpKey"] = "otp-test-key",
         ["ConnectionStrings:Default"] = "Server=example;Database=cm;User Id=u;Password=p;",
     };
 
     [Theory]
     [InlineData("Twilio:AuthToken")]
     [InlineData("Anthropic:ApiKey")]
+    [InlineData("Auth:OtpKey")]
     [InlineData("ConnectionStrings:Default")]
     public void ProductionFailsToStartWhenASecretIsMissing(string missingKey)
     {
@@ -41,6 +43,20 @@ public sealed class StartupSecretsTests
         Assert.True(ex is not null, $"Host started in Production without {missingKey}");
         var detail = Flatten(ex);
         Assert.True(detail.Contains(missingKey), $"Startup failed for an unexpected reason: {detail}");
+    }
+
+    [Fact]
+    public void ProductionRequiresOtpKey()
+    {
+        var settings = AllSecrets();
+        settings.Remove("Auth:OtpKey");
+        using var factory = new EnvironmentFactory("Production", settings);
+
+        Exception? ex = null;
+        try { factory.CreateClient(); } catch (Exception e) { ex = e; }
+
+        Assert.True(ex is not null, "Host started in Production without Auth:OtpKey");
+        Assert.Contains("Auth:OtpKey", Flatten(ex));
     }
 
     [Fact]
