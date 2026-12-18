@@ -145,6 +145,30 @@ public sealed class DecisionApplierTests : IDisposable
     // -------------------------------------------------------------------------
 
     [Fact]
+    public async Task RequestCarriesSendTimeAndZone()
+    {
+        _db.ChangeTracker.Clear();
+        var c = await _db.Cases.SingleAsync(x => x.Id == CaseId);
+        c.TimeZone = "America/Chicago";
+        var m = await _db.Messages.SingleAsync(x => x.Id == MessageId);
+        m.CreatedAt = new DateTimeOffset(2026, 12, 17, 15, 12, 0, TimeSpan.Zero); // 09:12 CST
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        ModerationRequest? seen = null;
+        var moderator = new FakeModerator(r =>
+        {
+            seen = r;
+            return new ModerationResult(MessageTier.Clean, true, "ok", null);
+        });
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        Assert.NotNull(seen);
+        Assert.Equal("America/Chicago", seen!.TimeZone);
+        Assert.Equal("Thu 2026-12-17 09:12", seen.SentAtLocal);
+    }
+
+    [Fact]
     public async Task CleanRelayIsPrefixedWithSenderName()
     {
         var moderator = new FakeModerator(_ => new ModerationResult(MessageTier.Clean, true, "ok", null));

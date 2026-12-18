@@ -219,6 +219,8 @@ resource api 'Microsoft.App/containerApps@2025-07-01' = if (deployApp) {
             { name: 'Twilio__WebhookBaseUrl', value: 'https://${customDomain}' }
             // The one shared number every case texts from; not a secret.
             { name: 'Twilio__PlatformNumber', value: '+12075315825' }
+            // Kill switch for auto-answering factual questions; set to false to relay them instead.
+            { name: 'AutoAnswers__Enabled', value: 'true' }
             { name: 'Anthropic__ApiKey', secretRef: secretNames.anthropicApiKey }
             { name: 'Auth__OtpKey', secretRef: secretNames.authOtpKey }
             { name: 'Admin__Phones', secretRef: secretNames.adminPhones }

@@ -39,5 +39,7 @@ public enum DeliveryState
     Held,
     PendingRephrase,
     /// <summary>Relayed, but the carrier reported it undelivered or failed (see CarrierErrorCode).</summary>
-    Undelivered
+    Undelivered,
+    /// <summary>Not relayed: answered from the case record and the asker was texted the answer.</summary>
+    AutoAnswered
 }

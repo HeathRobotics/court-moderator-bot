@@ -17,6 +17,40 @@ public class MessageViewTests
     };
 
     [Fact]
+    public void OwnAutoAnsweredShowsAnswer()
+    {
+        var m = Msg(Me, DeliveryState.AutoAnswered, "What time Thursday?", "What time Thursday?", Authorship.Ai);
+        m.AutoAnswerText = "She works 4:30 to 10.";
+        m.AutoAnswerSource = "(from Stephanie's message on Dec 10)";
+        var dto = MessageView.For(m, Me)!;
+        Assert.Equal("(from Stephanie's message on Dec 10)", dto.AutoAnswerSource);
+        Assert.Equal("sent", dto.Direction);
+        Assert.Equal("What time Thursday?", dto.Text);
+        Assert.Null(dto.DeliveredText);
+        Assert.False(dto.AiVersion);
+        Assert.Equal("Answered automatically", dto.Status);
+        Assert.Equal("She works 4:30 to 10.", dto.AutoAnswer);
+    }
+
+    [Fact]
+    public void OtherPartysAutoAnsweredIsVisibleWithAnswer()
+    {
+        var m = Msg(Other, DeliveryState.AutoAnswered, "What time Thursday?", "What time Thursday?");
+        m.AutoAnswerText = "She works 4:30 to 10.";
+        m.AutoAnswerSource = "(from Stephanie's message on Dec 10)";
+        var dto = MessageView.For(m, Me)!;
+        Assert.Equal("(from Stephanie's message on Dec 10)", dto.AutoAnswerSource);
+        Assert.Equal("received", dto.Direction);
+        Assert.Equal("What time Thursday?", dto.Text);
+        Assert.Equal("Answered automatically", dto.Status);
+        Assert.Equal("She works 4:30 to 10.", dto.AutoAnswer);
+    }
+
+    [Fact]
+    public void OrdinaryMessagesHaveNoAutoAnswer() =>
+        Assert.Null(MessageView.For(Msg(Me, DeliveryState.Delivered, "hi", "hi"), Me)!.AutoAnswer);
+
+    [Fact]
     public void SentDeliveredShowsOriginalOnly()
     {
         var dto = MessageView.For(Msg(Me, DeliveryState.Delivered, "hi", "hi"), Me)!;

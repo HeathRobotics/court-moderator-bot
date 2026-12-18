@@ -6,6 +6,8 @@ export interface PortalMessage {
   deliveredText: string | null;
   aiVersion: boolean;
   status: string;
+  autoAnswer?: string | null;
+  autoAnswerSource?: string | null;
 }
 
 export function formatAt(at: string): string {
@@ -23,7 +25,15 @@ export function MessageList({ messages, otherName }: { messages: PortalMessage[]
         return (
           <li key={m.id} className={`bubble ${sent ? "out" : "in"}`} aria-label={who}>
             <div className="bubble-head"><strong>{who}</strong> <time dateTime={m.at}>{formatAt(m.at)}</time></div>
+            {!sent && m.autoAnswer && <p className="hint">{otherName} asked:</p>}
             <p className="bubble-text">{m.text}</p>
+            {m.autoAnswer && (
+              <div className="delivered">
+                <span className="hint">Answered automatically:</span>
+                <p className="bubble-text">{m.autoAnswer}</p>
+                {m.autoAnswerSource && <p className="hint">{m.autoAnswerSource}</p>}
+              </div>
+            )}
             {sent && m.deliveredText && (
               <div className="delivered">
                 <span className="hint">Sent as:</span>

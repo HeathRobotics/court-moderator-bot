@@ -89,4 +89,67 @@ public sealed class RulingMapperTests
 
         Assert.Null(RulingMapper.Map(json).SuggestedRewrite);
     }
+
+    private static string Ruling(string tier, string? questionJson) =>
+        "{\"tier\":\"" + tier + "\",\"relevant\":true,\"rationale\":\"r\""
+        + (questionJson is null ? "" : ",\"question\":" + questionJson) + "}";
+
+    [Fact]
+    public void MapsQuestionForCleanTier()
+    {
+        var r = RulingMapper.Map(Ruling("Clean",
+            """{"topic":"work_schedule","about":"other_parent","from":"2026-12-24","to":"2026-12-25"}"""));
+
+        Assert.NotNull(r.Question);
+        Assert.Equal("work_schedule", r.Question!.Topic);
+        Assert.True(r.Question.AboutOtherParent);
+        Assert.Equal(new DateOnly(2026, 12, 24), r.Question.From);
+        Assert.Equal(new DateOnly(2026, 12, 25), r.Question.To);
+    }
+
+    [Fact]
+    public void QuestionWithoutDatesMapsNullDates()
+    {
+        var r = RulingMapper.Map(Ruling("Clean", """{"topic":"child_support","about":"other_parent"}"""));
+        Assert.Null(r.Question!.From);
+        Assert.Null(r.Question.To);
+    }
+
+    [Fact]
+    public void QuestionIgnoredForHeated()
+    {
+        var r = RulingMapper.Map(Ruling("Heated", """{"topic":"alimony","about":"other_parent"}"""));
+        Assert.Null(r.Question);
+    }
+
+    [Fact]
+    public void MixedMessageHasNoQuestion()
+    {
+        Assert.Null(RulingMapper.Map(Ruling("Clean", null)).Question);
+    }
+
+    [Theory]
+    [InlineData("""{"topic":"pets","about":"other_parent"}""")]
+    [InlineData("""{"topic":"alimony","about":"someone"}""")]
+    [InlineData("""{"topic":"alimony","about":"other_parent","from":"next thursday"}""")]
+    public void BadQuestionMapsToNull(string question)
+    {
+        Assert.Null(RulingMapper.Map(Ruling("Clean", question)).Question);
+    }
+
+    [Fact]
+    public void SelfQuestionMapsAboutOtherParentFalse()
+    {
+        var r = RulingMapper.Map(Ruling("Clean", """{"topic":"custody_schedule","about":"self"}"""));
+        Assert.False(r.Question!.AboutOtherParent);
+    }
+
+    [Fact]
+    public void ReversedQuestionDatesAreSwapped()
+    {
+        var r = RulingMapper.Map(Ruling("Clean",
+            """{"topic":"work_schedule","about":"other_parent","from":"2026-12-25","to":"2026-12-24"}"""));
+        Assert.Equal(new DateOnly(2026, 12, 24), r.Question!.From);
+        Assert.Equal(new DateOnly(2026, 12, 25), r.Question.To);
+    }
 }

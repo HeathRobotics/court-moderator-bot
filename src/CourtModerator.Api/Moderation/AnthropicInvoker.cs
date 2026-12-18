@@ -31,6 +31,25 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
                 "suggested_rewrite": {
                     "type": "string",
                     "description": "Neutral, polite rewrite the sender may send instead. Provide for Heated and Abusive; omit for Clean and never for Crisis."
+                },
+                "question": {
+                    "type": "object",
+                    "description": "Present only when the entire message is a single factual question to the other parent about one topic. Omit for mixed messages, proposals, requests and anything not Clean.",
+                    "properties": {
+                        "topic": {
+                            "type": "string",
+                            "enum": ["child_support","alimony","work_schedule","custody_schedule"]
+                        },
+                        "about": {
+                            "type": "string",
+                            "enum": ["other_parent","self"],
+                            "description": "Whose fact is asked about: the other parent's, or the asker's own."
+                        },
+                        "from": { "type": "string", "description": "First date asked about, YYYY-MM-DD, in the case time zone. Omit if no date." },
+                        "to": { "type": "string", "description": "Last date asked about, YYYY-MM-DD. Omit for a single date or no date." }
+                    },
+                    "required": ["topic","about"],
+                    "additionalProperties": false
                 }
             },
             "required": ["tier","relevant","rationale"],
@@ -38,8 +57,9 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
         }
         """;
 
-    private static readonly Tool RecordRulingTool = BuildTool();
-    private static readonly ToolChoice ForceRecordRuling = new(new ToolChoiceTool { Name = "record_ruling" });
+    private const string RulingModel = "claude-opus-4-8";
+    private const string RulingToolName = "record_ruling";
+    private const string RulingToolDescription = "Record the moderation ruling for the message being evaluated.";
 
     // Reuse the client across calls; AnthropicClient is thread-safe.
     private readonly AnthropicClient _client;
@@ -57,24 +77,30 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
 
     internal AnthropicClient Client => _client;
 
-    private static Tool BuildTool()
+    private static Tool BuildTool(string name, string description, string schemaJson)
     {
-        using var schemaDoc = JsonDocument.Parse(RulingSchemaJson);
+        using var schemaDoc = JsonDocument.Parse(schemaJson);
         var schemaDict = schemaDoc.RootElement
             .EnumerateObject()
             .ToDictionary(p => p.Name, p => p.Value.Clone());
 
         return new Tool
         {
-            Name = "record_ruling",
-            Description = "Record the moderation ruling for the message being evaluated.",
+            Name = name,
+            Description = description,
             InputSchema = InputSchema.FromRawUnchecked(schemaDict),
             Strict = true
         };
     }
 
-    public async Task<string> InvokeRulingAsync(string systemPrompt, string userText, CancellationToken ct)
+    public Task<string> InvokeRulingAsync(string systemPrompt, string userText, CancellationToken ct) =>
+        InvokeToolAsync(RulingModel, RulingToolName, RulingToolDescription, RulingSchemaJson, systemPrompt, userText, ct);
+
+    public async Task<string> InvokeToolAsync(string model, string toolName, string toolDescription, string schemaJson,
+        string systemPrompt, string userText, CancellationToken ct, int maxTokens = 1024)
     {
+        var tool = BuildTool(toolName, toolDescription, schemaJson);
+        var toolChoice = new ToolChoice(new ToolChoiceTool { Name = toolName });
 
         Exception? lastException = null;
 
@@ -85,12 +111,12 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
                 var response = await _client.Messages.Create(
                     new MessageCreateParams
                     {
-                        Model = Model.ClaudeOpus4_8,
-                        MaxTokens = 1024,
+                        Model = model,
+                        MaxTokens = maxTokens,
                         System = systemPrompt,
                         Messages = [new UserMessageParam(userText)],
-                        Tools = [RecordRulingTool],
-                        ToolChoice = ForceRecordRuling
+                        Tools = [tool],
+                        ToolChoice = toolChoice
                     },
                     ct);
 
@@ -98,10 +124,13 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
                 if (response.StopReason == StopReason.Refusal)
                     throw new InvalidOperationException("Anthropic refused to process the message.");
 
-                // Find the record_ruling tool-use block
+                // A response cut off at the token limit may carry a partial tool input; never return it.
+                if (response.StopReason == StopReason.MaxTokens)
+                    throw new InvalidOperationException($"Anthropic response for '{toolName}' hit the {maxTokens}-token limit.");
+
                 foreach (var block in response.Content)
                 {
-                    if (block.TryPickToolUse(out var toolUse) && toolUse.Name == "record_ruling")
+                    if (block.TryPickToolUse(out var toolUse) && toolUse.Name == toolName)
                     {
                         // toolUse.Input is IReadOnlyDictionary<string, JsonElement>
                         return JsonSerializer.Serialize(toolUse.Input);
@@ -109,7 +138,7 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
                 }
 
                 throw new InvalidOperationException(
-                    $"Anthropic response contained no 'record_ruling' tool-use block. StopReason={response.StopReason}");
+                    $"Anthropic response contained no '{toolName}' tool-use block. StopReason={response.StopReason}");
             }
             catch (Exception ex) when (IsTransient(ex) && attempt < MaxRetries)
             {

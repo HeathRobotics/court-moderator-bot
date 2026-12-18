@@ -18,6 +18,7 @@ public class AppDbContext : DbContext, Microsoft.AspNetCore.DataProtection.Entit
     public DbSet<User> Users => Set<User>();
     public DbSet<ConsentRecord> ConsentRecords => Set<ConsentRecord>();
     public DbSet<InvitationCode> InvitationCodes => Set<InvitationCode>();
+    public DbSet<CaseFact> CaseFacts => Set<CaseFact>();
     public DbSet<JoinCode> JoinCodes => Set<JoinCode>();
     public DbSet<PendingRouting> PendingRoutings => Set<PendingRouting>();
     public DbSet<RoutingLogEntry> RoutingLog => Set<RoutingLogEntry>();
@@ -45,6 +46,14 @@ public class AppDbContext : DbContext, Microsoft.AspNetCore.DataProtection.Entit
             e.HasOne(c => c.Number)
                 .WithOne(n => n.Case)
                 .HasForeignKey<CaseNumber>(n => n.CaseId);
+        });
+
+        modelBuilder.Entity<CaseFact>(e =>
+        {
+            e.HasKey(f => f.Id);
+            e.Property(f => f.Topic).HasMaxLength(32);
+            e.Property(f => f.Amount).HasPrecision(18, 2);
+            e.HasIndex(f => new { f.CaseId, f.Topic, f.SubjectPartyId, f.State });
         });
 
         // Party
@@ -78,6 +87,7 @@ public class AppDbContext : DbContext, Microsoft.AspNetCore.DataProtection.Entit
             e.Property(m => m.Authorship).HasConversion<string>();
             e.Property(m => m.Tier).HasConversion<string>();
             e.Property(m => m.DeliveryState).HasConversion<string>();
+            e.HasIndex(m => new { m.DeliveryState, m.FactsExtractedAt });
             e.HasIndex(m => m.ProviderMessageSid)
                 .IsUnique()
                 .HasFilter("[ProviderMessageSid] IS NOT NULL");
