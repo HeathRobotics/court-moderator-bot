@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Domain;
 using CourtModerator.Api.Moderation;
@@ -18,7 +17,7 @@ public sealed record AutoAnswer(string AnswerText, IReadOnlyList<CaseFact> Facts
 /// any doubt (no covering fact, a newer unsettled fact, an uncited or unknown fact, a failed call)
 /// returns null and the question is relayed as usual.
 /// </summary>
-public sealed partial class AutoAnswerer
+public sealed class AutoAnswerer
 {
     public const string ToolName = "record_answer";
     private const string ToolDescription =
@@ -94,7 +93,7 @@ public sealed partial class AutoAnswerer
 
         var candidates = facts
             .Where(f => f.State == FactStates.Current && deliveredSources.Contains(f.SourceMessageId))
-            .OrderBy(f => period is not null && IsSingleDate(f) ? 0 : 1) // a single-date exception beats a pattern
+            .OrderBy(f => Specificity(f, period))
             .ThenByDescending(f => f.SourceSentAt)
             .ThenBy(f => f.Id)
             .Take(MaxCandidates)
@@ -103,9 +102,12 @@ public sealed partial class AutoAnswerer
             return null;
 
         var winner = candidates[0];
-        if (facts.Any(f => f.State == FactStates.Unsettled && f.SourceSentAt > winner.SourceSentAt))
+        // An unsettled fact keeps its original SourceSentAt (nothing records when it was unsettled),
+        // so block whenever a covering unsettled fact would rank at or ahead of the winner. Unsettled
+        // facts whose source is no longer Delivered still block: deliberately conservative.
+        if (facts.Any(f => f.State == FactStates.Unsettled && RanksAtOrAhead(f, winner, period)))
         {
-            _logger.LogInformation("Question {MessageId} not auto-answered: a newer unsettled {Topic} fact covers it.",
+            _logger.LogInformation("Question {MessageId} not auto-answered: an unsettled {Topic} fact covers it.",
                 question.Id, q.Topic);
             return null;
         }
@@ -147,32 +149,57 @@ public sealed partial class AutoAnswerer
         }
 
         var text = FactExtractor.OneLine(answer).Trim();
-        // A payment someone says they made is only ever reported as what they said.
-        if (cited.Any(f => f.Kind == FactKinds.Claim) && !SaidPattern().IsMatch(text))
+        // A payment someone says they made is only ever reported as what they said: the answer must
+        // start with "<claimant> said", and all cited claims must come from that one parent.
+        var claimants = cited.Where(f => f.Kind == FactKinds.Claim).Select(f => f.SubjectPartyId).Distinct().ToList();
+        if (claimants.Count > 1)
         {
-            _logger.LogWarning("Answer for question {MessageId} states a claim without attributing it; relaying instead.", question.Id);
+            _logger.LogWarning("Answer for question {MessageId} cites claims from both parents; relaying instead.", question.Id);
             return null;
+        }
+        if (claimants.Count == 1)
+        {
+            var claimant = claimants[0] == asker.Id ? asker : other;
+            var prefix = FactExtractor.OneLine(claimant.DisplayName).Trim() + " said";
+            if (!text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                || (text.Length > prefix.Length && char.IsLetterOrDigit(text[prefix.Length])))
+            {
+                _logger.LogWarning("Answer for question {MessageId} states a claim without attributing it; relaying instead.", question.Id);
+                return null;
+            }
         }
 
         cited = cited.OrderByDescending(f => f.SourceSentAt).ThenBy(f => f.Id).ToList();
         return new AutoAnswer(text, cited, _model);
     }
 
-    [GeneratedRegex(@"\bsaid\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex SaidPattern();
+    /// <summary>A non-recurring fact without an end date is a single day (To = From); only a recurring fact is open-ended.</summary>
+    private static DateOnly? EffectiveTo(CaseFact f) => f.Recurrence is null && f.To is null ? f.From : f.To;
 
-    private static bool IsSingleDate(CaseFact f) => f.Recurrence is null && f.From is { } from && f.To == from;
+    private static bool IsSingleDate(CaseFact f) => f.Recurrence is null && f.From is { } from && EffectiveTo(f) == from;
+
+    /// <summary>0 for a single-date exception when dates were asked (it beats a pattern regardless of age), else 1.</summary>
+    private static int Specificity(CaseFact f, (DateOnly Start, DateOnly End)? period) =>
+        period is not null && IsSingleDate(f) ? 0 : 1;
+
+    private static bool RanksAtOrAhead(CaseFact f, CaseFact winner, (DateOnly Start, DateOnly End)? period)
+    {
+        var a = Specificity(f, period);
+        var b = Specificity(winner, period);
+        return a < b || (a == b && f.SourceSentAt >= winner.SourceSentAt);
+    }
 
     /// <summary>
     /// True when the fact applies to some day in [start, end]: an undated fact never covers a date;
-    /// a recurring fact covers a day within its From/To (open when To is null) whose weekday recurs.
+    /// a one-off fact covers From..To (just From when To is null); a recurring fact covers a day
+    /// within its From/To (open when To is null) whose weekday recurs.
     /// </summary>
     internal static bool Covers(CaseFact f, DateOnly start, DateOnly end)
     {
         if (f.From is not { } from)
             return false;
         var lo = from > start ? from : start;
-        var hi = f.To is { } to && to < end ? to : end;
+        var hi = EffectiveTo(f) is { } to && to < end ? to : end;
         if (lo > hi)
             return false;
         if (f.Recurrence is null)
@@ -210,13 +237,15 @@ public sealed partial class AutoAnswerer
         (DateOnly Start, DateOnly End)? period, List<CaseFact> candidates)
     {
         var zone = FactExtractor.ResolveZone(@case.TimeZone);
-        string Name(Guid partyId) => FactExtractor.OneLine(
+        static string Clean(string s) => FactExtractor.NeutralizeFence(FactExtractor.OneLine(s));
+        string Name(Guid partyId) => Clean(
             partyId == asker.Id ? asker.DisplayName : partyId == other.Id ? other.DisplayName : "unknown");
-        static string Date(DateOnly? d) => d?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "?";
+        static string Date(DateOnly? d) => d?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "none";
+        static string ToDate(CaseFact f) => EffectiveTo(f) is { } t ? Date(t) : f.From is null ? "none" : "open";
         static string Day(DateOnly d) => d.ToString("dddd yyyy-MM-dd", CultureInfo.InvariantCulture);
 
-        var askerName = FactExtractor.OneLine(asker.DisplayName);
-        var otherName = FactExtractor.OneLine(other.DisplayName);
+        var askerName = Clean(asker.DisplayName);
+        var otherName = Clean(other.DisplayName);
         var sb = new StringBuilder();
         sb.AppendLine($"Case time zone: {zone.Id}");
         sb.AppendLine($"Question sent: {TimeZoneInfo.ConvertTime(question.CreatedAt, zone).ToString("dddd yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} (case local time)");
@@ -236,11 +265,11 @@ public sealed partial class AutoAnswerer
         sb.AppendLine("id | subject | kind | from–to | recurrence | time_range | amount | details | stated on");
         foreach (var f in candidates)
         {
-            var amount = f.Amount is { } a ? $"{a.ToString(CultureInfo.InvariantCulture)} {f.Currency}" : "-";
+            var amount = f.Amount is { } a ? $"{a.ToString(CultureInfo.InvariantCulture)} {Clean(f.Currency ?? "")}" : "-";
             var stated = TimeZoneInfo.ConvertTime(f.SourceSentAt, zone).ToString("ddd yyyy-MM-dd", CultureInfo.InvariantCulture);
-            sb.AppendLine($"{f.Id} | {Name(f.SubjectPartyId)} | {f.Kind} | {Date(f.From)}–{Date(f.To)} | " +
+            sb.AppendLine($"{f.Id} | {Name(f.SubjectPartyId)} | {f.Kind} | {Date(f.From)}–{ToDate(f)} | " +
                           $"{f.Recurrence ?? "-"} | {f.TimeRange ?? "-"} | {amount} | " +
-                          $"{FactExtractor.NeutralizeFence(FactExtractor.OneLine(f.Details))} | {stated}");
+                          $"{Clean(f.Details)} | {stated}");
         }
         sb.AppendLine();
 

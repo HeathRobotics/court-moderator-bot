@@ -382,14 +382,95 @@ public sealed class AutoAnswererTests : IDisposable
         Assert.True(text.IndexOf(newer.Id.ToString(), StringComparison.Ordinal) < text.IndexOf(older.Id.ToString(), StringComparison.Ordinal));
     }
 
-    [Fact]
-    public async Task ClaimAnswerMustBeAttributed()
+    [Theory]
+    [InlineData("the $600 support payment was paid on Dec 10")]
+    [InlineData("Todd said Stephanie paid the $600 support payment on Dec 10")]
+    [InlineData("Stephanie sent the $600 support payment on Dec 10, as she said")]
+    [InlineData("The payment was received, Stephanie said nothing else")]
+    public async Task ClaimAnswerMustBeAttributed(string badAnswer)
     {
         var claim = AddFact(FactTopics.ChildSupport, _stephanie.Id, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 10),
             "Stephanie said she sent the $600 support payment on Dec 10", AskedAt.AddDays(-5), kind: FactKinds.Claim);
-        EnqueueAnswer("the $600 support payment was paid on Dec 10", claim.Id);
+        EnqueueAnswer(badAnswer, claim.Id);
 
         Assert.Null(await Ask(Question("Did you pay support?"), new FactQuestion(FactTopics.ChildSupport, true, null, null)));
+    }
+
+    [Fact]
+    public async Task AttributedClaimAnswerIsAccepted()
+    {
+        var claim = AddFact(FactTopics.ChildSupport, _stephanie.Id, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 10),
+            "Stephanie said she sent the $600 support payment on Dec 10", AskedAt.AddDays(-5), kind: FactKinds.Claim);
+        EnqueueAnswer("  stephanie said she sent the $600 support payment on Dec 10", claim.Id);
+
+        Assert.NotNull(await Ask(Question("Did you pay support?"), new FactQuestion(FactTopics.ChildSupport, true, null, null)));
+    }
+
+    [Fact]
+    public async Task ClaimsFromBothParentsMeansNull()
+    {
+        var hers = AddFact(FactTopics.ChildSupport, _stephanie.Id, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 10),
+            "Stephanie said she sent the $600 support payment on Dec 10", AskedAt.AddDays(-5), kind: FactKinds.Claim);
+        var his = AddFact(FactTopics.ChildSupport, _todd.Id, new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 11),
+            "Todd said he sent the $100 support payment on Dec 11", AskedAt.AddDays(-4), kind: FactKinds.Claim);
+        EnqueueAnswer("Stephanie said she sent the $600 support payment on Dec 10", hers.Id, his.Id);
+
+        Assert.Null(await Ask(Question("Did you pay support?"), new FactQuestion(FactTopics.ChildSupport, true, null, null)));
+    }
+
+    [Fact]
+    public async Task UnsettledExceptionBlocksRestatedPattern()
+    {
+        // Dec 5: Thursday exception; Dec 8: pattern restated (does not supersede it);
+        // Dec 12: exception unsettled (keeps its Dec 5 SourceSentAt).
+        AddFact(FactTopics.WorkSchedule, _stephanie.Id, Thursday, Thursday, "Stephanie is working 4:30 to 10 Thursday",
+            AskedAt.AddDays(-10), state: FactStates.Unsettled);
+        AddFact(FactTopics.WorkSchedule, _stephanie.Id, new DateOnly(2026, 12, 1), null,
+            "Stephanie works Tuesdays and Thursdays 9 to 5", AskedAt.AddDays(-7), recurrence: "weekly:Tue,Thu");
+
+        Assert.Null(await Ask(Question(), WorkQuestion(Thursday)));
+        Assert.Empty(_invoker.Calls);
+    }
+
+    [Fact]
+    public async Task OlderUnsettledPatternDoesNotBlockException()
+    {
+        AddFact(FactTopics.WorkSchedule, _stephanie.Id, new DateOnly(2026, 12, 1), null,
+            "Stephanie works Tuesdays and Thursdays 9 to 5", AskedAt.AddDays(-2), state: FactStates.Unsettled,
+            recurrence: "weekly:Tue,Thu");
+        var exception = AddFact(FactTopics.WorkSchedule, _stephanie.Id, Thursday, Thursday,
+            "Stephanie is off work Thursday", AskedAt.AddDays(-6));
+        EnqueueAnswer("Stephanie is off work on Thursday", exception.Id);
+
+        Assert.NotNull(await Ask(Question(), WorkQuestion(Thursday)));
+    }
+
+    [Fact]
+    public async Task OneOffWithoutToCoversOnlyItsDay()
+    {
+        // A legacy row with From and no To (no recurrence) is a single day, not open-ended.
+        AddFact(FactTopics.WorkSchedule, _stephanie.Id, new DateOnly(2026, 12, 10), null,
+            "Stephanie is working 9 to 5", AskedAt.AddDays(-6));
+
+        Assert.Null(await Ask(Question(), WorkQuestion(Thursday)));
+        Assert.Empty(_invoker.Calls);
+    }
+
+    [Fact]
+    public async Task OneOffWithoutToIsAnException()
+    {
+        var exception = AddFact(FactTopics.WorkSchedule, _stephanie.Id, Thursday, null, "Stephanie is off work Thursday",
+            AskedAt.AddDays(-6));
+        var pattern = AddFact(FactTopics.WorkSchedule, _stephanie.Id, new DateOnly(2026, 12, 1), null,
+            "Stephanie works Tuesdays and Thursdays 9 to 5", AskedAt.AddDays(-2), recurrence: "weekly:Tue,Thu");
+        EnqueueAnswer("Stephanie is off work on Thursday", exception.Id);
+
+        Assert.NotNull(await Ask(Question(), WorkQuestion(Thursday)));
+        var text = Assert.Single(_invoker.Calls).UserText;
+        Assert.True(text.IndexOf(exception.Id.ToString(), StringComparison.Ordinal) < text.IndexOf(pattern.Id.ToString(), StringComparison.Ordinal));
+        Assert.Contains("2026-12-17–2026-12-17", text);
+        Assert.Contains("2026-12-01–open", text);
+        Assert.DoesNotContain("–?", text);
     }
 
     [Fact]

@@ -367,6 +367,8 @@ public sealed partial class FactExtractor
             if (!RecurrencePattern().IsMatch(recurrence)) { reason = $"recurrence '{recurrence}'"; return null; }
             if (from is null) { reason = "recurrence without a start date"; return null; }
         }
+        else if (from is not null && to is null)
+            to = from; // a one-off fact without an end date is a single day, never open-ended
 
         if (raw.Amount is < 0) { reason = "negative amount"; return null; }
         var currency = Blank(raw.Currency)?.ToUpperInvariant();

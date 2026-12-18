@@ -336,6 +336,19 @@ public sealed class FactExtractorTests : IDisposable
     }
 
     [Fact]
+    public async Task OneOffWithoutToIsSingleDay()
+    {
+        var msg = AddMessage("I'm working Thursday", _alice, _bob);
+        Enqueue(Output([Fact("work_schedule", "sender", "statement", "2026-12-17", details: "Alice is working Thursday")]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        var fact = Assert.Single(await FactsFrom(msg));
+        Assert.Equal(new DateOnly(2026, 12, 17), fact.From);
+        Assert.Equal(new DateOnly(2026, 12, 17), fact.To);
+    }
+
+    [Fact]
     public async Task NonDeliveredMessageIsSkipped()
     {
         var msg = AddMessage("I'm working Thursday", _alice, _bob, DeliveryState.Blocked);
