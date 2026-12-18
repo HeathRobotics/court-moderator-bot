@@ -93,7 +93,7 @@ public static class ModerationPrompt
     {
         var sb = new StringBuilder();
         if (!string.IsNullOrWhiteSpace(request.SentAtLocal))
-            sb.Append("<sent_at>").Append(request.SentAtLocal).Append(' ').Append(request.TimeZone).Append("</sent_at>\n\n");
+            sb.Append("<sent_at>").Append(Neutralize(request.SentAtLocal)).Append(' ').Append(Neutralize(request.TimeZone)).Append("</sent_at>\n\n");
         if (request.RecentContext.Count > 0)
         {
             sb.Append("<conversation_context>\n");
@@ -113,7 +113,7 @@ public static class ModerationPrompt
 
     // A user cannot open or close our fences: any tag with one of their names is replaced.
     private static readonly Regex FenceTag = new(
-        @"<\s*/?\s*(message_under_review|conversation_context)\b[^>]*>",
+        @"<\s*/?\s*(message_under_review|conversation_context|sent_at)\b[^>]*>",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static string Neutralize(string userText) => FenceTag.Replace(userText, "[tag removed]");

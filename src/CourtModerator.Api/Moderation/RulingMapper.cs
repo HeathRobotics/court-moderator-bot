@@ -73,6 +73,8 @@ public static class RulingMapper
         if (!TryDate(q, "from", out var from) || !TryDate(q, "to", out var to))
             return null;
 
+        if (from > to) (from, to) = (to, from);
+
         return new FactQuestion(topic, about == "other_parent", from, to);
     }
 

@@ -143,4 +143,13 @@ public sealed class RulingMapperTests
         var r = RulingMapper.Map(Ruling("Clean", """{"topic":"custody_schedule","about":"self"}"""));
         Assert.False(r.Question!.AboutOtherParent);
     }
+
+    [Fact]
+    public void ReversedQuestionDatesAreSwapped()
+    {
+        var r = RulingMapper.Map(Ruling("Clean",
+            """{"topic":"work_schedule","about":"other_parent","from":"2026-12-25","to":"2026-12-24"}"""));
+        Assert.Equal(new DateOnly(2026, 12, 24), r.Question!.From);
+        Assert.Equal(new DateOnly(2026, 12, 25), r.Question.To);
+    }
 }

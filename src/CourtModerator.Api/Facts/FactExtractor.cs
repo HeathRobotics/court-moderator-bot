@@ -236,15 +236,15 @@ public sealed partial class FactExtractor
     private static string BuildUserText(Case @case, TimeZoneInfo zone, Message message, Party sender, Party recipient,
         List<Party> parties, List<CaseFact> openFacts, List<(Guid From, string Text, DateTimeOffset At)> context)
     {
-        string Name(Guid partyId) => parties.FirstOrDefault(p => p.Id == partyId)?.DisplayName ?? "unknown";
+        string Name(Guid partyId) => OneLine(parties.FirstOrDefault(p => p.Id == partyId)?.DisplayName ?? "unknown");
         static string Date(DateOnly? d) => d?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "?";
 
         var local = TimeZoneInfo.ConvertTime(message.CreatedAt, zone);
         var sb = new StringBuilder();
         sb.AppendLine($"Case time zone: {zone.Id}");
         sb.AppendLine($"Message sent: {local.ToString("dddd yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)} (case local time)");
-        sb.AppendLine($"Sender: {sender.DisplayName}");
-        sb.AppendLine($"Recipient: {recipient.DisplayName}");
+        sb.AppendLine($"Sender: {OneLine(sender.DisplayName)}");
+        sb.AppendLine($"Recipient: {OneLine(recipient.DisplayName)}");
         sb.AppendLine();
 
         void AppendFacts(string heading, IEnumerable<CaseFact> facts)
@@ -269,16 +269,22 @@ public sealed partial class FactExtractor
         foreach (var m in context)
         {
             var at = TimeZoneInfo.ConvertTime(m.At, zone).ToString("ddd yyyy-MM-dd", CultureInfo.InvariantCulture);
-            sb.AppendLine($"[{at}] {Name(m.From)}: {OneLine(m.Text)}");
+            sb.AppendLine($"[{at}] {Name(m.From)}: {NeutralizeFence(OneLine(m.Text))}");
         }
         sb.AppendLine();
 
         sb.AppendLine($"Message to record facts from ({sender.DisplayName} to {recipient.DisplayName}):");
         sb.AppendLine("<message>");
-        sb.AppendLine(message.FinalText);
+        sb.AppendLine(NeutralizeFence(message.FinalText ?? ""));
         sb.AppendLine("</message>");
         return sb.ToString();
     }
+
+    // A sender cannot close the <message> fence to forge the header lines (send date, names, facts).
+    private static readonly Regex MessageFence = new(@"<\s*/?\s*message\b[^>]*>",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static string NeutralizeFence(string text) => MessageFence.Replace(text, "[tag removed]");
 
     private static string OneLine(string s) => s.ReplaceLineEndings(" ");
 
