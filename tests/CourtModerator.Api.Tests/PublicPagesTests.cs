@@ -55,6 +55,32 @@ public class PublicPagesTests
     }
 
     [Fact]
+    public async Task SignupPostsToTheApi()
+    {
+        var html = await GetHtmlAsync("/signup");
+
+        Assert.Contains("/api/auth/code", html);
+        Assert.Contains("/api/auth/verify", html);
+    }
+
+    [Fact]
+    public async Task SignupLinksToSignIn()
+    {
+        var html = await GetHtmlAsync("/signup");
+
+        Assert.Contains("Already signed up?", html);
+        Assert.Contains("href=\"/app/signin\"", html);
+    }
+
+    [Fact]
+    public async Task SignupWarnsStopCoversAllCases()
+    {
+        var html = await GetHtmlAsync("/signup");
+
+        Assert.Contains("Replying STOP stops texts for all of your cases, because every case uses the same number.", html);
+    }
+
+    [Fact]
     public async Task HomePageLinksEveryPublicPage()
     {
         var html = await GetHtmlAsync("/");

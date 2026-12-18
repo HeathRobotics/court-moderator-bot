@@ -16,6 +16,8 @@
 <h1>Sign up</h1>
 <p class="lede">Court Moderator is invitation-only during our pilot. Use the invitation code you were given to start a case, or the join code the other parent shared with you to join theirs.</p>
 
+<p id="error" class="notice" role="alert" hidden></p>
+
 <form id="signup" class="card" novalidate>
   <label for="code">Invitation or join code</label>
   <input id="code" name="code" type="text" autocomplete="off" required>
@@ -34,9 +36,16 @@
   <p class="hint">Agreeing is optional and not a condition of any purchase, but the service works only by text, so it is required to use it.</p>
 
   <button type="submit">Text me a sign-in code</button>
-  <p id="error" class="notice" role="alert" hidden></p>
-  <p id="pilot" class="notice" role="status" hidden>Thanks. Sign-up opens to invited parents as soon as our text messaging registration is approved by phone carriers. Nothing has been sent or saved.</p>
+  <p class="hint">Replying STOP stops texts for all of your cases, because every case uses the same number.</p>
 </form>
+
+<form id="verify" class="card" novalidate hidden>
+  <label for="otp">Enter the code we texted you</label>
+  <input id="otp" name="otp" type="text" autocomplete="one-time-code" inputmode="numeric" maxlength="6" required>
+  <button type="submit">Confirm</button>
+</form>
+
+<p>Already signed up? <a href="/app/signin">Sign in</a></p>
 
 <h2>What happens next</h2>
 <ol class="steps">
@@ -56,16 +65,70 @@
 <p>The other parent can also join without the website by texting <strong>JOIN</strong> followed by their join code to (207) 531-5825, for example <code>JOIN 731846</code>. Texting JOIN is their agreement to receive case messages; they receive the confirmation above, with the same HELP and STOP instructions. We never text anyone who has not signed up or texted JOIN themselves.</p>
 </main>
 <script>
-  document.getElementById("signup").addEventListener("submit", function (event) {
-    event.preventDefault();
-    var form = event.target;
+  (function () {
+    var signup = document.getElementById("signup");
+    var verify = document.getElementById("verify");
     var error = document.getElementById("error");
-    var missing = !form.code.value.trim() || !form.name.value.trim() || !form.phone.value.trim();
-    error.hidden = true;
-    if (missing) { error.textContent = "Please fill in every field."; error.hidden = false; return; }
-    if (!form.consent.checked) { error.textContent = "Please agree to receive text messages to continue."; error.hidden = false; return; }
-    document.getElementById("pilot").hidden = false;
-  });
+
+    function fail(message) { error.textContent = message; error.hidden = false; }
+
+    function post(url, body) {
+      return fetch(url, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json", "X-Court-Moderator": "1" },
+        body: JSON.stringify(body)
+      }).then(function (response) {
+        return response.json().catch(function () { return {}; }).then(function (data) {
+          return { ok: response.ok, data: data };
+        });
+      });
+    }
+
+    function send(form, url, body, onOk) {
+      var button = form.querySelector("button");
+      error.hidden = true;
+      button.disabled = true;
+      post(url, body).then(function (result) {
+        if (result.ok) { onOk(result.data); return; }
+        fail(result.data.error || "Something went wrong. Please try again.");
+        button.disabled = false;
+      }, function () {
+        fail("We could not reach the server. Please try again.");
+        button.disabled = false;
+      });
+    }
+
+    signup.addEventListener("submit", function (event) {
+      event.preventDefault();
+      if (!signup.code.value.trim() || !signup.name.value.trim() || !signup.phone.value.trim()) {
+        fail("Please fill in every field."); return;
+      }
+      if (!signup.consent.checked) {
+        fail("Please agree to receive text messages to continue."); return;
+      }
+      send(signup, "/api/auth/code", {
+        phone: signup.phone.value.trim(),
+        mode: "signup",
+        code: signup.code.value.trim(),
+        name: signup.name.value.trim(),
+        consent: true
+      }, function () {
+        signup.hidden = true;
+        verify.hidden = false;
+        verify.otp.focus();
+      });
+    });
+
+    verify.addEventListener("submit", function (event) {
+      event.preventDefault();
+      if (!verify.otp.value.trim()) { fail("Please enter the code we texted you."); return; }
+      send(verify, "/api/auth/verify", {
+        phone: signup.phone.value.trim(),
+        otp: verify.otp.value.trim()
+      }, function (data) { location.href = data.next; });
+    });
+  })();
 </script>
 <footer class="site"><div class="bar">
   <span class="hint">&copy; 2026 HashRate LLC &middot; Court Moderator is a service of HashRate LLC &middot; Text HELP to (207) 531-5825 for help, STOP to opt out.</span>
