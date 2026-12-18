@@ -31,6 +31,9 @@ public sealed class TwilioSmsSender : ISmsSender
     public Task<string?> RelayAsync(string fromE164, string toE164, string body, CancellationToken ct) =>
         CreateAsync(fromE164, toE164, body, _statusCallback);
 
+    public Task<string?> SendTrackedAsync(string fromE164, string toE164, string body, CancellationToken ct) =>
+        CreateAsync(fromE164, toE164, body, _statusCallback);
+
     private async Task<string?> CreateAsync(string fromE164, string toE164, string body, Uri? statusCallback)
     {
         var message = await MessageResource.CreateAsync(

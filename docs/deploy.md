@@ -95,12 +95,21 @@ Secrets: sign-in uses the `auth-otp-key` and `admin-phones` Key Vault secrets fr
 
 > **Before the first deploy that includes the portal, add both secrets.** Production was set up before they existed. Run the `auth-otp-key` and `admin-phones` commands from [step 2](#2-add-the-secrets-to-key-vault). Without them the revision fails to provision (the Bicep references both secrets), and the app refuses to start without `Auth:OtpKey`.
 >
-> Pre-check before every manual deploy. It prints only the secret ids, never their values, and fails if either secret is missing:
+> Pre-check before every manual deploy. It checks every secret the Bicep references, prints only their names (never their values), and exits non-zero if any is missing, so you can chain the deploy after it with `&&`:
 >
 > ```bash
 > KV=$(az keyvault list -g rg-court-moderator --query "[0].name" -o tsv)
-> for s in auth-otp-key admin-phones; do az keyvault secret show --vault-name "$KV" -n "$s" --query id -o tsv || echo "MISSING: $s"; done
+> ( missing=0
+>   for s in twilio-account-sid twilio-auth-token anthropic-api-key auth-otp-key admin-phones; do
+>     if az keyvault secret show --vault-name "$KV" -n "$s" --query name -o tsv >/dev/null 2>&1
+>     then echo "ok: $s"; else echo "MISSING: $s"; missing=1; fi
+>   done
+>   exit $missing ) || { echo "STOP: add the missing secrets (step 2) before deploying"; false; }
 > ```
+>
+> The subshell keeps `exit` from closing your terminal. Secret names must match `secretNames` in `infra/main.bicep`.
+>
+> If a deploy right after adding a secret fails with `Unable to get value using Managed identity ... timeout after 5s`, the live revision keeps serving; run the same deploy again.
 
 > **Do not invite real parents until the Messaging Service's campaign covers 2FA (sign-in codes): move it to a Low Volume Mixed campaign that includes the 2FA use case.**
 
@@ -124,6 +133,7 @@ A clean, purely factual question to the other parent (work schedule, custody sch
 
   Set it back to `true` the same way. Note that the next Bicep deploy resets it to the value in `main.bicep`.
 - **Backfill:** the fact worker extracts facts from earlier delivered messages automatically on first start. Watch its logs before relying on answers; a case is only answered once its earlier messages are processed.
+- **Undelivered answers:** the answer text to the asker requests a Twilio status callback. If the carrier reports it `undelivered` or `failed`, the question is relayed to the other parent after all, and a `question.auto-answer-failed` floor event (reason `asker_sms_undelivered`) records why.
 - **Model cost:** one extraction call per delivered message, plus one answer call per question that is answered. Both default to the moderation model (`Facts:ExtractionModel` and `Facts:AnswerModel` override it).
 
 ## Day to day

@@ -94,6 +94,9 @@ public class AppDbContext : DbContext, Microsoft.AspNetCore.DataProtection.Entit
             e.HasIndex(m => m.RelayMessageSid)
                 .IsUnique()
                 .HasFilter("[RelayMessageSid] IS NOT NULL");
+            e.HasIndex(m => m.AutoAnswerSid)
+                .IsUnique()
+                .HasFilter("[AutoAnswerSid] IS NOT NULL");
             e.HasOne(m => m.FromParty)
                 .WithMany()
                 .HasForeignKey(m => m.FromPartyId)

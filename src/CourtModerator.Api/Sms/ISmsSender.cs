@@ -14,4 +14,10 @@ public interface ISmsSender
     /// to POST /sms/status. Returns the provider's message SID, which that report refers to.
     /// </summary>
     Task<string?> RelayAsync(string fromE164, string toE164, string body, CancellationToken ct);
+
+    /// <summary>
+    /// Sends a notice whose delivery matters (an auto-answer to the asker) and asks the provider to
+    /// report its delivery status to POST /sms/status. Returns the provider's message SID.
+    /// </summary>
+    Task<string?> SendTrackedAsync(string fromE164, string toE164, string body, CancellationToken ct);
 }

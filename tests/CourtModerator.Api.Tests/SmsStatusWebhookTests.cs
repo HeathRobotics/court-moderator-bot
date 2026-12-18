@@ -87,6 +87,64 @@ public sealed class SmsStatusWebhookTests : IAsyncLifetime
         return await db.AuditEntries.Where(e => e.EventType == "message.carrier_status").ToListAsync();
     }
 
+    private const string AnswerSid = "SManswer000000000000000000000000001";
+
+    private async Task<Guid> SeedAutoAnsweredAsync()
+    {
+        await using var db = Db();
+        var from = await db.Parties.SingleAsync(p => p.PhoneE164 == _factory.PartyAPhone);
+        var to = await db.Parties.SingleAsync(p => p.PhoneE164 == _factory.PartyBPhone);
+        var id = Guid.NewGuid();
+        db.Messages.Add(new Message
+        {
+            Id = id, CaseId = _factory.CaseId, FromPartyId = from.Id, ToPartyId = to.Id,
+            ProviderMessageSid = "SMinbound000000000000000000000000002",
+            OriginalText = "Are you working Thursday?", FinalText = "Are you working Thursday?",
+            Authorship = Authorship.User, Tier = MessageTier.Clean, DeliveryState = DeliveryState.AutoAnswered,
+            CreatedAt = DateTimeOffset.UtcNow.AddSeconds(-5),
+            AutoAnswerText = "Party B will be working 4:30 PM to 10 PM on Thursday", AutoAnswerFactIds = "[]",
+            AutoAnswerSid = AnswerSid,
+        });
+        await db.SaveChangesAsync();
+        return id;
+    }
+
+    [Theory]
+    [InlineData("undelivered")]
+    [InlineData("failed")]
+    public async Task UndeliveredAutoAnswerRelaysTheQuestion(string status)
+    {
+        var id = await SeedAutoAnsweredAsync();
+
+        var response = await PostStatusAsync(status, "30003", AnswerSid);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await using var db = Db();
+        var m = await db.Messages.SingleAsync(x => x.Id == id);
+        Assert.Equal(DeliveryState.Delivered, m.DeliveryState);
+        Assert.Null(m.AutoAnswerText);
+        Assert.Equal([_factory.PartyBPhone], _factory.Sms.RelayedTo);
+        var events = await db.AuditEntries.Where(e => e.CaseId == _factory.CaseId).Select(e => e.EventType).ToListAsync();
+        Assert.Contains("question.auto-answer-failed", events);
+        Assert.Contains("message.delivered", events);
+        Assert.Empty(await CarrierEventsAsync());
+    }
+
+    [Fact]
+    public async Task DeliveredAutoAnswerChangesNothing()
+    {
+        var id = await SeedAutoAnsweredAsync();
+
+        var response = await PostStatusAsync("delivered", sid: AnswerSid);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        await using var db = Db();
+        var m = await db.Messages.SingleAsync(x => x.Id == id);
+        Assert.Equal(DeliveryState.AutoAnswered, m.DeliveryState);
+        Assert.Empty(_factory.Sms.Sent);
+        Assert.Empty(await db.AuditEntries.Where(e => e.CaseId == _factory.CaseId).ToListAsync());
+    }
+
     [Fact]
     public async Task DeliveredCallbackConfirmsDelivery()
     {

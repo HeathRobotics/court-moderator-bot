@@ -203,6 +203,19 @@ public sealed class DecisionApplier
             && await TryAutoAnswerAsync(message, decision, question, caseId, twilioNumber, senderParty, recipientParty, ct))
             return;
 
+        await RelayCleanAsync(message, decision, caseId, twilioNumber, senderParty, recipientParty, ct);
+    }
+
+    /// <summary>Relays a clean message to the recipient; holds it if the send fails.</summary>
+    private async Task RelayCleanAsync(
+        Message message,
+        ModerationDecision? decision,
+        Guid caseId,
+        string twilioNumber,
+        Party senderParty,
+        Party? recipientParty,
+        CancellationToken ct)
+    {
         var relayBody = SmsCopy.Relay(senderParty.DisplayName, message.OriginalText);
 
         // Send first; only mark Delivered once the send has succeeded.
@@ -236,6 +249,44 @@ public sealed class DecisionApplier
 
         await _auditLog.AppendAsync(caseId, "message.delivered",
             MessageSnapshot.Build(message, decision, ("relayedText", relayBody)), ct);
+    }
+
+    /// <summary>
+    /// Called by SmsStatusWebhook when the carrier reports the auto-answer text to the asker as undelivered
+    /// or failed: the asker never got the answer, so record that and relay the question after all.
+    /// Only the first report acts (the AutoAnswered → Received claim is conditional).
+    /// </summary>
+    public async Task RelayUndeliveredAnswerAsync(Guid messageId, string carrierStatus, int? errorCode, CancellationToken ct)
+    {
+        var claimed = await _db.Messages
+            .Where(m => m.Id == messageId && m.DeliveryState == DeliveryState.AutoAnswered)
+            .ExecuteUpdateAsync(u => u.SetProperty(m => m.DeliveryState, DeliveryState.Received), ct);
+        if (claimed == 0)
+            return;
+
+        var message = await _db.Messages
+            .Include(m => m.Case).ThenInclude(c => c!.Number)
+            .Include(m => m.FromParty)
+            .Include(m => m.ToParty)
+            .SingleAsync(m => m.Id == messageId, ct);
+        var decision = await _db.ModerationDecisions.FirstOrDefaultAsync(d => d.MessageId == messageId, ct);
+        var answer = message.AutoAnswerText;
+        UndoAutoAnswer(message);
+        await _db.SaveChangesAsync(ct);
+
+        _logger.LogWarning("Auto-answer to the asker of question {MessageId} was {Status} (error {ErrorCode}); relaying the question",
+            messageId, carrierStatus, errorCode);
+        await _auditLog.AppendAsync(message.CaseId, "question.auto-answer-failed",
+            MessageSnapshot.Build(message, decision,
+                ("answer", answer),
+                ("reason", "asker_sms_undelivered"),
+                ("carrierStatus", carrierStatus),
+                ("errorCode", errorCode)),
+            ct);
+
+        message.FinalText ??= message.OriginalText;
+        await RelayCleanAsync(message, decision, message.CaseId, message.Case!.Number!.TwilioNumberE164,
+            message.FromParty!, message.ToParty, ct);
     }
 
     /// <summary>
@@ -338,7 +389,7 @@ public sealed class DecisionApplier
 
         try
         {
-            await _smsSender.SendAsync(twilioNumber, asker.PhoneE164, askerBody, ct);
+            message.AutoAnswerSid = await _smsSender.SendTrackedAsync(twilioNumber, asker.PhoneE164, askerBody, ct);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -362,6 +413,9 @@ public sealed class DecisionApplier
             return false;
         }
 
+        // The carrier may still reject the answer: SmsStatusWebhook then calls RelayUndeliveredAnswerAsync.
+        await _db.SaveChangesAsync(ct);
+
         try
         {
             if (other.UserId is { } userId && !await TextsPaused.IsPausedAsync(_db, userId, ct))
@@ -382,6 +436,7 @@ public sealed class DecisionApplier
         message.AutoAnswerText = null;
         message.AutoAnswerFactIds = null;
         message.AutoAnswerSource = null;
+        message.AutoAnswerSid = null;
     }
 
     /// <summary>An earlier message in the case still being moderated may change the record: wait for it.</summary>
