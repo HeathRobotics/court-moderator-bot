@@ -31,6 +31,19 @@ public sealed class RulingSchemaTests
             root.GetProperty("properties").GetProperty("suggested_rewrite").GetProperty("type").GetString());
     }
 
+    [Fact]
+    public void QuestionIsAnOptionalClosedObject()
+    {
+        using var doc = JsonDocument.Parse(AnthropicInvoker.RulingSchemaJson);
+        var root = doc.RootElement;
+        Assert.DoesNotContain("question",
+            root.GetProperty("required").EnumerateArray().Select(e => e.GetString()));
+        var q = root.GetProperty("properties").GetProperty("question");
+        Assert.False(q.GetProperty("additionalProperties").GetBoolean());
+        Assert.Equal(new[] { "topic", "about" },
+            q.GetProperty("required").EnumerateArray().Select(e => e.GetString()).ToArray());
+    }
+
     private static void AssertObjectsClosed(JsonElement node, ref int objects)
     {
         if (node.ValueKind == JsonValueKind.Object)

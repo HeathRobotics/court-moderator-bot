@@ -23,6 +23,33 @@ describe("MessageList", () => {
     expect(within(item).queryByText("AI-suggested version sent")).toBeNull();
   });
 
+  it("shows auto answer for sent and received", () => {
+    render(<MessageList otherName="Sam" messages={[
+      { ...base, id: "3", text: "What time Thursday?", status: "Answered automatically", autoAnswer: "Sam works 4:30 to 10." },
+      { ...base, id: "4", direction: "received", text: "Did you pay?", status: "Answered automatically", autoAnswer: "You said you paid." },
+    ]} />);
+    const sent = screen.getByRole("listitem", { name: "You" });
+    expect(within(sent).getByText("What time Thursday?")).toBeTruthy();
+    expect(within(sent).getByText("Answered automatically:")).toBeTruthy();
+    expect(within(sent).getByText("Sam works 4:30 to 10.")).toBeTruthy();
+    expect(within(sent).getByText("Answered automatically", { selector: ".status" })).toBeTruthy();
+    const received = screen.getByRole("listitem", { name: "Sam" });
+    expect(within(received).getByText("Sam asked:")).toBeTruthy();
+    expect(within(received).getByText("Did you pay?")).toBeTruthy();
+    expect(within(received).getByText("You said you paid.")).toBeTruthy();
+  });
+
+  it("shows where an auto answer came from for both parents", () => {
+    render(<MessageList otherName="Sam" messages={[
+      { ...base, id: "5", text: "What time Thursday?", status: "Answered automatically", autoAnswer: "Sam works 4:30 to 10.",
+        autoAnswerSource: "(from Sam's message on Dec 10)" },
+      { ...base, id: "6", direction: "received", text: "Did you pay?", status: "Answered automatically", autoAnswer: "Alex said they paid.",
+        autoAnswerSource: "(from Alex's message on Dec 12)" },
+    ]} />);
+    expect(within(screen.getByRole("listitem", { name: "You" })).getByText("(from Sam's message on Dec 10)")).toBeTruthy();
+    expect(within(screen.getByRole("listitem", { name: "Sam" })).getByText("(from Alex's message on Dec 12)")).toBeTruthy();
+  });
+
   it("shows empty state", () => {
     render(<MessageList otherName="Sam" messages={[]} />);
     expect(screen.getByText("No messages yet.")).toBeTruthy();

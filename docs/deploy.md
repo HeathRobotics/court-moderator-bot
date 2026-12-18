@@ -112,6 +112,20 @@ Inviting a family:
 
 Proxy trust: forwarded headers (client IP, scheme) are trusted on the assumption of exactly one proxy, the Container Apps ingress. Putting Front Door or a CDN in front requires revisiting `ForwardLimit` first.
 
+## Auto-answers
+
+A clean, purely factual question to the other parent (work schedule, custody schedule, child support, alimony) is answered from the case's own record instead of being relayed, when the record has a checked answer. The asker gets the answer by text with its source and date, the other parent gets a notice and can correct it, and both see it in the portal history as "Answered automatically". Anything heated, unclear, or without a supported answer is relayed as usual.
+
+- **Switch:** `AutoAnswers__Enabled` (set to `true` in `infra/main.bicep`). Turn it off without a deploy:
+
+  ```bash
+  az containerapp update -g rg-court-moderator -n ca-courtmod-api --set-env-vars AutoAnswers__Enabled=false
+  ```
+
+  Set it back to `true` the same way. Note that the next Bicep deploy resets it to the value in `main.bicep`.
+- **Backfill:** the fact worker extracts facts from earlier delivered messages automatically on first start. Watch its logs before relying on answers; a case is only answered once its earlier messages are processed.
+- **Model cost:** one extraction call per delivered message, plus one answer call per question that is answered. Both default to the moderation model (`Facts:ExtractionModel` and `Facts:AnswerModel` override it).
+
 ## Day to day
 - **Deploy:** merge to `main`.
 - **Logs:** Azure portal → `ca-courtmod-api` → Log stream, or Log Analytics (`ContainerAppConsoleLogs_CL`).
