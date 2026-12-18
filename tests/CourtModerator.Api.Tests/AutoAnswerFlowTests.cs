@@ -1,0 +1,408 @@
+using System.Text.Json;
+using CourtModerator.Api.Data;
+using CourtModerator.Api.Domain;
+using CourtModerator.Api.Facts;
+using CourtModerator.Api.Floor;
+using CourtModerator.Api.Inbound;
+using CourtModerator.Api.Moderation;
+using CourtModerator.Api.Tests.Fakes;
+using CourtModerator.Api.Worker;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
+
+namespace CourtModerator.Api.Tests;
+
+/// <summary>End-to-end: a clean factual question with a checked answer is answered instead of relayed.</summary>
+public sealed class AutoAnswerFlowTests : IDisposable
+{
+    // Tuesday Dec 15 2026, 10:00 AM in New York.
+    private static readonly DateTimeOffset AskedAt = new(2026, 12, 15, 15, 0, 0, TimeSpan.Zero);
+    // Thursday Dec 10 2026, noon in New York.
+    private static readonly DateTimeOffset StatedAt = new(2026, 12, 10, 17, 0, 0, TimeSpan.Zero);
+    private static readonly DateOnly Thursday = new(2026, 12, 17);
+
+    private const string TwilioNumber = "+15559990000";
+    private const string ToddPhone = "+15555550101";
+    private const string StephaniePhone = "+15555550102";
+    private const string Answer = "Stephanie will be working 4:30 PM to 10 PM on Thursday";
+    private const string AskerCopy =
+        "Based on prior conversations I believe the answer to your question is that Stephanie will be working 4:30 PM to 10 PM on Thursday. (From Stephanie's message on Dec 10.)";
+    private const string OtherCopy =
+        "Court Moderator answered Todd's question about your Thursday schedule from your message on Dec 10: Stephanie will be working 4:30 PM to 10 PM on Thursday. Reply if that's wrong.";
+
+    private readonly Guid _caseId = Guid.NewGuid();
+    private readonly Guid _toddId = Guid.NewGuid();
+    private readonly Guid _stephanieId = Guid.NewGuid();
+    private readonly Guid _toddUserId = Guid.NewGuid();
+    private readonly Guid _stephanieUserId = Guid.NewGuid();
+
+    private readonly SqliteConnection _connection;
+    private readonly AppDbContext _db;
+    private readonly HashChainAuditLog _auditLog;
+    private readonly FakeSmsSender _sms = new();
+    private readonly FakeAnthropicInvoker _invoker = new("{}");
+
+    private static readonly FactQuestion WorkThursday = new(FactTopics.WorkSchedule, true, Thursday, null);
+
+    public AutoAnswerFlowTests()
+    {
+        _connection = new SqliteConnection("DataSource=:memory:");
+        _connection.Open();
+        _db = new AppDbContext(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(_connection).Options);
+        _db.Database.EnsureCreated();
+        _auditLog = new HashChainAuditLog(_db, new AuditAppendLock());
+
+        _db.Users.Add(new User { Id = _toddUserId, PhoneE164 = ToddPhone, DisplayName = "Todd", CreatedAt = AskedAt.AddDays(-30) });
+        _db.Users.Add(new User { Id = _stephanieUserId, PhoneE164 = StephaniePhone, DisplayName = "Stephanie", CreatedAt = AskedAt.AddDays(-30) });
+        _db.Cases.Add(new Case
+        {
+            Id = _caseId, ShortId = "5001", Status = CaseStatus.Active, CreatedAt = AskedAt.AddDays(-30),
+            Parties =
+            {
+                new Party { Id = _toddId, CaseId = _caseId, UserId = _toddUserId, Role = PartyRole.Inviter, DisplayName = "Todd", PhoneE164 = ToddPhone },
+                new Party { Id = _stephanieId, CaseId = _caseId, UserId = _stephanieUserId, Role = PartyRole.Invitee, DisplayName = "Stephanie", PhoneE164 = StephaniePhone },
+            },
+            Number = new CaseNumber { Id = Guid.NewGuid(), CaseId = _caseId, TwilioNumberE164 = TwilioNumber, MessagingServiceSid = "MGtest" },
+        });
+        _db.SaveChanges();
+        _db.ChangeTracker.Clear();
+    }
+
+    public void Dispose()
+    {
+        _db.Dispose();
+        _connection.Dispose();
+    }
+
+    // -------------------------------------------------------------------------
+    // Helpers
+    // -------------------------------------------------------------------------
+
+    private Message AddMessage(string text, Guid from, Guid to, DateTimeOffset at, DeliveryState state, bool extracted = true)
+    {
+        var m = new Message
+        {
+            Id = Guid.NewGuid(), CaseId = _caseId, FromPartyId = from, ToPartyId = to,
+            OriginalText = text, FinalText = state == DeliveryState.Received ? null : text,
+            Authorship = Authorship.User, Tier = state == DeliveryState.Received ? null : MessageTier.Clean,
+            DeliveryState = state, CreatedAt = at, FactsExtractedAt = extracted && state == DeliveryState.Delivered ? at.AddMinutes(1) : null,
+        };
+        _db.Messages.Add(m);
+        _db.SaveChanges();
+        _db.ChangeTracker.Clear();
+        return m;
+    }
+
+    private CaseFact AddFact(string details = "Stephanie is working 4:30 PM to 10 PM Thursday", string kind = FactKinds.Statement)
+    {
+        var source = AddMessage(details, _stephanieId, _toddId, StatedAt, DeliveryState.Delivered);
+        var fact = new CaseFact
+        {
+            Id = Guid.NewGuid(), CaseId = _caseId, Topic = FactTopics.WorkSchedule, SubjectPartyId = _stephanieId,
+            Kind = kind, From = Thursday, To = Thursday, Details = details, State = FactStates.Current,
+            SourceMessageId = source.Id, SourceSentAt = StatedAt, ModelId = "extract-model", ExtractedAt = StatedAt.AddMinutes(1),
+        };
+        _db.CaseFacts.Add(fact);
+        _db.SaveChanges();
+        _db.ChangeTracker.Clear();
+        return fact;
+    }
+
+    private Message AddQuestion(string text = "Are you working Thursday?") =>
+        AddMessage(text, _toddId, _stephanieId, AskedAt, DeliveryState.Received);
+
+    private void EnqueueAnswer(string answer, params Guid[] factIds) =>
+        _invoker.Enqueue(AutoAnswerer.ToolName, JsonSerializer.Serialize(new
+        {
+            answerable = true, answer, fact_ids = factIds.Select(f => f.ToString()).ToArray(),
+        }));
+
+    private static FakeModerator Moderator(MessageTier tier = MessageTier.Clean, FactQuestion? question = null) =>
+        new(_ => new ModerationResult(tier, true, "test", tier == MessageTier.Heated ? "Please answer." : null, question));
+
+    private DecisionApplier Applier(IModerator moderator, Dictionary<string, string?>? config = null)
+    {
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(config ?? []).Build();
+        var answerer = new AutoAnswerer(_db, _invoker, configuration, NullLogger<AutoAnswerer>.Instance);
+        return new DecisionApplier(_db, moderator, _sms, _auditLog, NullLogger<DecisionApplier>.Instance,
+            new RephraseHandler(_db, _sms, _auditLog, moderator, NullLogger<RephraseHandler>.Instance),
+            null, answerer, configuration);
+    }
+
+    private async Task<Message> Reload(Guid id)
+    {
+        _db.ChangeTracker.Clear();
+        return await _db.Messages.AsNoTracking().SingleAsync(m => m.Id == id);
+    }
+
+    private async Task<List<AuditEntry>> Floor()
+    {
+        var entries = new List<AuditEntry>();
+        await foreach (var e in _auditLog.ReadAsync(_caseId, CancellationToken.None))
+            entries.Add(e);
+        return entries;
+    }
+
+    private async Task AssertRelayedAsync(Message question)
+    {
+        var m = await Reload(question.Id);
+        Assert.Equal(DeliveryState.Delivered, m.DeliveryState);
+        Assert.Null(m.AutoAnswerText);
+        Assert.Null(m.AutoAnswerFactIds);
+        Assert.Equal([StephaniePhone], _sms.RelayedTo);
+        Assert.DoesNotContain(await Floor(), e => e.EventType == "question.auto-answered");
+    }
+
+    // -------------------------------------------------------------------------
+    // Tests
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public async Task QuestionWithFactsIsAnsweredNotRelayed()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer + ".", fact.Id);
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        Assert.Empty(_sms.RelayedTo);
+        Assert.Contains((TwilioNumber, ToddPhone, AskerCopy), _sms.Sent);
+
+        var m = await Reload(q.Id);
+        Assert.Equal(DeliveryState.AutoAnswered, m.DeliveryState);
+        Assert.Equal(m.OriginalText, m.FinalText);
+        Assert.Equal(Authorship.User, m.Authorship);
+        Assert.Equal(Answer + ".", m.AutoAnswerText);
+        Assert.Equal(new[] { fact.Id }, JsonSerializer.Deserialize<Guid[]>(m.AutoAnswerFactIds!));
+        Assert.Null(m.RelayMessageSid);
+
+        var entry = Assert.Single(await Floor(), e => e.EventType == "question.auto-answered");
+        Assert.DoesNotContain(await Floor(), e => e.EventType == "message.delivered");
+        using var doc = JsonDocument.Parse(entry.PayloadJson);
+        var p = doc.RootElement;
+        Assert.Equal(q.Id, p.GetProperty("messageId").GetGuid());
+        Assert.Equal("Are you working Thursday?", p.GetProperty("question").GetString());
+        Assert.Equal(Answer + ".", p.GetProperty("answer").GetString());
+        Assert.Equal([fact.Id], p.GetProperty("factIds").EnumerateArray().Select(x => x.GetGuid()));
+        Assert.Equal([fact.SourceMessageId], p.GetProperty("sourceMessageIds").EnumerateArray().Select(x => x.GetGuid()));
+        Assert.Equal(["extract-model"], p.GetProperty("extractionModels").EnumerateArray().Select(x => x.GetString()));
+        Assert.Equal(DecisionApplier.ModelId, p.GetProperty("answerModel").GetString());
+        Assert.Equal("AutoAnswered", p.GetProperty("deliveryState").GetString());
+        Assert.Equal("Clean", p.GetProperty("tier").GetString());
+    }
+
+    [Fact]
+    public async Task OtherParentGetsNotice()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        Assert.Equal([(TwilioNumber, ToddPhone, AskerCopy), (TwilioNumber, StephaniePhone, OtherCopy)], _sms.Sent);
+    }
+
+    [Fact]
+    public async Task NoNoticeWhenOtherParentPaused()
+    {
+        _db.RoutingLog.Add(new RoutingLogEntry { UserId = _stephanieUserId, EventType = "command.stop", At = AskedAt.AddDays(-1) });
+        _db.SaveChanges();
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        Assert.Equal([(TwilioNumber, ToddPhone, AskerCopy)], _sms.Sent);
+        Assert.Equal(DeliveryState.AutoAnswered, (await Reload(q.Id)).DeliveryState);
+    }
+
+    [Fact]
+    public async Task NoNoticeWhenOtherParentHasNoUser()
+    {
+        var stephanie = _db.Parties.Single(p => p.Id == _stephanieId);
+        stephanie.UserId = null;
+        _db.SaveChanges();
+        _db.ChangeTracker.Clear();
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        Assert.Equal([(TwilioNumber, ToddPhone, AskerCopy)], _sms.Sent);
+    }
+
+    [Fact]
+    public async Task AskerSmsFailureKeepsAutoAnswered()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+        _sms.ThrowOnSend = new InvalidOperationException("carrier down");
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        Assert.Equal(DeliveryState.AutoAnswered, (await Reload(q.Id)).DeliveryState);
+        Assert.Single(await Floor(), e => e.EventType == "question.auto-answered");
+    }
+
+    [Fact]
+    public async Task QuestionRelaysWhenRecordNotReady()
+    {
+        var fact = AddFact();
+        // A delivered message from before the question has not been extracted yet.
+        AddMessage("I'm picking up at 5", _stephanieId, _toddId, AskedAt.AddHours(-1), DeliveryState.Delivered, extracted: false);
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        await AssertRelayedAsync(q);
+        Assert.Empty(_invoker.Calls);
+    }
+
+    [Fact]
+    public async Task QuestionRelaysWhileEarlierMessageInFlight()
+    {
+        var fact = AddFact();
+        // An earlier message is still being moderated: it may change the record.
+        AddMessage("Actually I'm off Thursday", _stephanieId, _toddId, AskedAt.AddMinutes(-1), DeliveryState.Received);
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        await AssertRelayedAsync(q);
+        Assert.Empty(_invoker.Calls);
+    }
+
+    [Fact]
+    public async Task LaterMessageInFlightDoesNotBlock()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        AddMessage("Also, pickup at 5?", _toddId, _stephanieId, AskedAt.AddMinutes(1), DeliveryState.Received);
+        EnqueueAnswer(Answer, fact.Id);
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        Assert.Equal(DeliveryState.AutoAnswered, (await Reload(q.Id)).DeliveryState);
+    }
+
+    [Fact]
+    public async Task NoQuestionMeansRelay()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+
+        await Applier(Moderator()).ApplyAsync(q.Id, CancellationToken.None);
+
+        await AssertRelayedAsync(q);
+        Assert.Empty(_invoker.Calls);
+    }
+
+    [Fact]
+    public async Task HeatedQuestionIsNotAnswered()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+
+        await Applier(Moderator(MessageTier.Heated, WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        var m = await Reload(q.Id);
+        Assert.Equal(DeliveryState.PendingRephrase, m.DeliveryState);
+        Assert.Null(m.AutoAnswerText);
+        Assert.Empty(_invoker.Calls);
+        Assert.DoesNotContain(_sms.Sent, s => s.Body == AskerCopy);
+    }
+
+    [Theory]
+    [InlineData("false")]
+    [InlineData("False")]
+    public async Task DisabledFlagRelays(string value)
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+
+        await Applier(Moderator(question: WorkThursday), new() { ["AutoAnswers:Enabled"] = value })
+            .ApplyAsync(q.Id, CancellationToken.None);
+
+        await AssertRelayedAsync(q);
+        Assert.Empty(_invoker.Calls);
+    }
+
+    [Fact]
+    public async Task NotAnswerableRelays()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        _invoker.Enqueue(AutoAnswerer.ToolName, $$"""{"answerable":false,"fact_ids":["{{fact.Id}}"]}""");
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        await AssertRelayedAsync(q);
+        Assert.Single(_invoker.Calls);
+    }
+
+    [Fact]
+    public async Task OverlongAnswerRelays()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer + " " + new string('x', 300 - Answer.Length) + ".", fact.Id); // 301 chars after trimming the period
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        await AssertRelayedAsync(q);
+    }
+
+    [Fact]
+    public async Task AnswerOfExactlyMaxLengthIsSent()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        var answer = Answer + " " + new string('x', 299 - Answer.Length); // 300 chars
+        EnqueueAnswer(answer + ".", fact.Id);
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        Assert.Equal(DeliveryState.AutoAnswered, (await Reload(q.Id)).DeliveryState);
+    }
+
+    [Fact]
+    public async Task AnswererFailureRelays()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        // No canned answer: the invoker throws; auto-answering must never hold the message.
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        await AssertRelayedAsync(q);
+    }
+
+    [Fact]
+    public async Task RetriedWebhookDoesNotAnswerTwice()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+        EnqueueAnswer(Answer, fact.Id);
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+        _db.ChangeTracker.Clear();
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        Assert.Single(_invoker.Calls);
+        Assert.Equal(2, _sms.Sent.Count);
+        Assert.Single(await Floor(), e => e.EventType == "question.auto-answered");
+        Assert.Equal(DeliveryState.AutoAnswered, (await Reload(q.Id)).DeliveryState);
+    }
+}

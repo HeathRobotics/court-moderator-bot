@@ -407,6 +407,17 @@ public sealed class AutoAnswererTests : IDisposable
     }
 
     [Fact]
+    public async Task AskersOwnClaimMeansNull()
+    {
+        // Todd's own claim cannot answer Todd's question to Stephanie.
+        var his = AddFact(FactTopics.ChildSupport, _todd.Id, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 10),
+            "Todd said he sent the $600 support payment on Dec 10", AskedAt.AddDays(-5), kind: FactKinds.Claim);
+        EnqueueAnswer("Todd said he sent the $600 support payment on Dec 10", his.Id);
+
+        Assert.Null(await Ask(Question("Did you get my support payment?"), new FactQuestion(FactTopics.ChildSupport, true, null, null)));
+    }
+
+    [Fact]
     public async Task ClaimsFromBothParentsMeansNull()
     {
         var hers = AddFact(FactTopics.ChildSupport, _stephanie.Id, new DateOnly(2026, 12, 10), new DateOnly(2026, 12, 10),

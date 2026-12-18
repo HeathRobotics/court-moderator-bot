@@ -1,11 +1,14 @@
 using System.Text.Json;
+using CourtModerator.Api.Auth;
 using CourtModerator.Api.Data;
 using CourtModerator.Api.Domain;
+using CourtModerator.Api.Facts;
 using CourtModerator.Api.Floor;
 using CourtModerator.Api.Inbound;
 using CourtModerator.Api.Moderation;
 using CourtModerator.Api.Sms;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
 namespace CourtModerator.Api.Worker;
@@ -23,6 +26,9 @@ public sealed class DecisionApplier
     /// <summary>Model recorded on each <see cref="ModerationDecision"/>.</summary>
     public const string ModelId = "claude-opus-4-8";
 
+    /// <summary>Longest answer (as it appears in the asker's copy) that is texted instead of relaying.</summary>
+    internal const int MaxAutoAnswerLength = 300;
+
     private readonly AppDbContext _db;
     private readonly IModerator _moderator;
     private readonly ISmsSender _smsSender;
@@ -30,6 +36,8 @@ public sealed class DecisionApplier
     private readonly ILogger<DecisionApplier> _logger;
     private readonly RephraseHandler _rephraseHandler;
     private readonly TimeProvider _clock;
+    private readonly AutoAnswerer? _autoAnswerer;
+    private readonly IConfiguration? _config;
 
     public DecisionApplier(
         AppDbContext db,
@@ -38,9 +46,13 @@ public sealed class DecisionApplier
         IAuditLog auditLog,
         ILogger<DecisionApplier> logger,
         RephraseHandler rephraseHandler,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        AutoAnswerer? autoAnswerer = null,
+        IConfiguration? config = null)
     {
         _clock = clock ?? TimeProvider.System;
+        _autoAnswerer = autoAnswerer;
+        _config = config;
         _db = db;
         _moderator = moderator;
         _smsSender = smsSender;
@@ -149,7 +161,7 @@ public sealed class DecisionApplier
         switch (result.Tier)
         {
             case MessageTier.Clean:
-                await ApplyCleanAsync(message, decision, @case.Id, twilioNumber, senderParty, recipientParty, ct);
+                await ApplyCleanAsync(message, decision, result.Question, @case.Id, twilioNumber, senderParty, recipientParty, ct);
                 break;
 
             case MessageTier.Heated:
@@ -174,6 +186,7 @@ public sealed class DecisionApplier
     private async Task ApplyCleanAsync(
         Message message,
         ModerationDecision decision,
+        FactQuestion? question,
         Guid caseId,
         string twilioNumber,
         Party senderParty,
@@ -182,6 +195,11 @@ public sealed class DecisionApplier
     {
         message.FinalText = message.OriginalText;
         message.Authorship = Authorship.User;
+
+        if (question is not null && recipientParty is not null
+            && await TryAutoAnswerAsync(message, decision, question, caseId, twilioNumber, senderParty, recipientParty, ct))
+            return;
+
         var relayBody = SmsCopy.Relay(senderParty.DisplayName, message.OriginalText);
 
         // Send first; only mark Delivered once the send has succeeded.
@@ -215,6 +233,116 @@ public sealed class DecisionApplier
 
         await _auditLog.AppendAsync(caseId, "message.delivered",
             MessageSnapshot.Build(message, decision, ("relayedText", relayBody)), ct);
+    }
+
+    /// <summary>
+    /// Answers a clean, pure factual question from the case record instead of relaying it. Returns false
+    /// (and changes nothing) whenever any condition fails or anything throws before the save, so the
+    /// caller relays as usual: auto-answering never holds a message.
+    /// </summary>
+    private async Task<bool> TryAutoAnswerAsync(
+        Message message,
+        ModerationDecision decision,
+        FactQuestion question,
+        Guid caseId,
+        string twilioNumber,
+        Party asker,
+        Party other,
+        CancellationToken ct)
+    {
+        if (_autoAnswerer is null)
+            return false;
+
+        AutoAnswer? answer;
+        string askerBody;
+        string otherBody;
+        try
+        {
+            // Read per message so a config change applies without a restart (where config reloads).
+            if (!(_config?.GetValue("AutoAnswers:Enabled", true) ?? true))
+                return false;
+
+            if (!await FactRecord.IsReadyAsync(_db, caseId, message.CreatedAt, ct)
+                || await EarlierMessageInFlightAsync(message, ct))
+            {
+                _logger.LogInformation("Question {MessageId} relayed: the case record is not ready", message.Id);
+                return false;
+            }
+
+            answer = await _autoAnswerer.TryAnswerAsync(message, asker, other, question, ct);
+            if (answer is null)
+                return false;
+
+            if (AutoAnswerCopy.Clean(answer.AnswerText).Length > MaxAutoAnswerLength)
+            {
+                _logger.LogInformation("Question {MessageId} relayed: the answer is too long", message.Id);
+                return false;
+            }
+
+            // "Your message" means the asker's own message: go by who sent the newest cited fact's source.
+            var source = answer.Facts[0];
+            var sourceFrom = await _db.Messages.AsNoTracking()
+                .Where(m => m.Id == source.SourceMessageId)
+                .Select(m => m.FromPartyId)
+                .SingleAsync(ct);
+            var sourceParty = sourceFrom == asker.Id ? asker : other;
+            var timeZone = message.Case!.TimeZone;
+            askerBody = AutoAnswerCopy.ForAsker(answer.AnswerText, asker, source, sourceParty, timeZone);
+            otherBody = AutoAnswerCopy.ForOther(answer.AnswerText, asker, other, source, sourceParty, question, timeZone);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Auto-answer failed for question {MessageId}; relaying instead", message.Id);
+            return false;
+        }
+
+        message.DeliveryState = DeliveryState.AutoAnswered;
+        message.AutoAnswerText = answer.AnswerText;
+        message.AutoAnswerFactIds = JsonSerializer.Serialize(answer.Facts.Select(f => f.Id));
+        await _db.SaveChangesAsync(ct);
+
+        await _auditLog.AppendAsync(caseId, "question.auto-answered",
+            MessageSnapshot.Build(message, decision,
+                ("question", message.FinalText),
+                ("answer", message.AutoAnswerText),
+                ("factIds", answer.Facts.Select(f => f.Id).ToList()),
+                ("sourceMessageIds", answer.Facts.Select(f => f.SourceMessageId).Distinct().ToList()),
+                ("extractionModels", answer.Facts.Select(f => f.ModelId).Distinct().ToList()),
+                ("answerModel", answer.AnswerModel)),
+            ct);
+
+        // The floor already records the answer: a failed text is logged and the state stays AutoAnswered.
+        try
+        {
+            await _smsSender.SendAsync(twilioNumber, asker.PhoneE164, askerBody, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Auto-answer text to the asker failed for question {MessageId}", message.Id);
+        }
+
+        try
+        {
+            if (other.UserId is { } userId && !await TextsPaused.IsPausedAsync(_db, userId, ct))
+                await _smsSender.SendAsync(twilioNumber, other.PhoneE164, otherBody, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogError(ex, "Auto-answer notice to the other parent failed for question {MessageId}", message.Id);
+        }
+
+        return true;
+    }
+
+    /// <summary>An earlier message in the case still being moderated may change the record: wait for it.</summary>
+    private async Task<bool> EarlierMessageInFlightAsync(Message message, CancellationToken ct)
+    {
+        // SQLite cannot compare DateTimeOffset, so the time filter runs in memory.
+        var inFlight = await _db.Messages.AsNoTracking()
+            .Where(m => m.CaseId == message.CaseId && m.Id != message.Id && m.DeliveryState == DeliveryState.Received)
+            .Select(m => m.CreatedAt)
+            .ToListAsync(ct);
+        return inFlight.Any(createdAt => createdAt < message.CreatedAt);
     }
 
     private async Task ApplyHeatedAsync(

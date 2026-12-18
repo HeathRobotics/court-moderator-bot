@@ -157,9 +157,15 @@ public sealed class AutoAnswerer
             _logger.LogWarning("Answer for question {MessageId} cites claims from both parents; relaying instead.", question.Id);
             return null;
         }
+        if (claimants.Count == 1 && claimants[0] == asker.Id)
+        {
+            // A parent's own claim cannot answer their question to the other parent.
+            _logger.LogInformation("Answer for question {MessageId} cites the asker's own claim; relaying instead.", question.Id);
+            return null;
+        }
         if (claimants.Count == 1)
         {
-            var claimant = claimants[0] == asker.Id ? asker : other;
+            var claimant = other;
             var prefix = FactExtractor.OneLine(claimant.DisplayName).Trim() + " said";
             if (!text.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
                 || (text.Length > prefix.Length && char.IsLetterOrDigit(text[prefix.Length])))

@@ -39,8 +39,8 @@ public static class AutoAnswerCopy
         TimeZoneInfo.ConvertTime(source.SourceSentAt, FactExtractor.ResolveZone(timeZone))
             .ToString("MMM d", CultureInfo.InvariantCulture);
 
-    // One line, and exactly one trailing period removed: the copy supplies its own.
-    private static string Clean(string answer)
+    /// <summary>The answer as it appears in the copy: one line, exactly one trailing period removed (the copy supplies its own).</summary>
+    internal static string Clean(string answer)
     {
         var a = FactExtractor.OneLine(answer).Trim();
         return a.EndsWith('.') ? a[..^1] : a;
