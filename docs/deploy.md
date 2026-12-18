@@ -83,6 +83,26 @@ az sql server firewall-rule delete -g rg-court-moderator -s "$SQL" -n operator-t
 CM_LIVE_ANTHROPIC=1 ANTHROPIC_API_KEY=... dotnet test --filter LiveAnthropicSmokeTests
 ```
 
+## Portal
+
+URLs:
+- `https://portal.heathrobotics.io/` landing page
+- `https://portal.heathrobotics.io/signup` parent sign-up (needs an invitation code)
+- `https://portal.heathrobotics.io/app/signin` sign-in (texted code)
+- `https://portal.heathrobotics.io/app/admin/invitations` invitations (operators only)
+
+Secrets: sign-in uses the `auth-otp-key` and `admin-phones` Key Vault secrets from [step 2](#2-add-the-secrets-to-key-vault); there is nothing new to add.
+
+> **Do not invite real parents until the Messaging Service's campaign covers 2FA (sign-in codes): move it to a Low Volume Mixed campaign that includes the 2FA use case.**
+
+Inviting a family:
+1. Sign in as an operator, open Invitations, and create a code (add a note to remember who it is for).
+2. Send the ready-made line: "Sign up at portal.heathrobotics.io/signup with invitation code <CODE>. It expires on <date>."
+3. The parent signs up and starts the case.
+4. They give the join code to the other parent, who either signs up and joins in the portal or texts `JOIN <code>`.
+
+Proxy trust: forwarded headers (client IP, scheme) are trusted on the assumption of exactly one proxy, the Container Apps ingress. Putting Front Door or a CDN in front requires revisiting `ForwardLimit` first.
+
 ## Day to day
 - **Deploy:** merge to `main`.
 - **Logs:** Azure portal → `ca-courtmod-api` → Log stream, or Log Analytics (`ContainerAppConsoleLogs_CL`).

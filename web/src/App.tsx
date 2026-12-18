@@ -1,5 +1,6 @@
 import { Link, Route, Routes } from "react-router-dom";
 import { Shell } from "./Shell";
+import { AdminInvitations } from "./screens/AdminInvitations";
 import { CaseView } from "./screens/CaseView";
 import { Cases } from "./screens/Cases";
 import { NewCase } from "./screens/NewCase";
@@ -31,7 +32,7 @@ export function App() {
         <Route path="/" element={<Cases />} />
         <Route path="/new" element={<NewCase />} />
         <Route path="/cases/:id" element={<CaseView />} />
-        <Route path="/admin/invitations" element={<Placeholder title="Invitations" />} />
+        <Route path="/admin/invitations" element={<AdminInvitations />} />
         <Route path="*" element={<Placeholder title="Page not found" />} />
       </Route>
     </Routes>

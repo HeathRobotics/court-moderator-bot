@@ -68,3 +68,7 @@ form input[type=text], form input[type=tel] { min-height: 44px; }
 .delivered { border-top: 1px solid rgba(255,255,255,.35); margin-top: .4rem; padding-top: .3rem; }
 @media (max-width: 360px) { main { padding: 1.25rem .75rem; } .bubble { max-width: 95%; } }
 .status-cap { text-transform: capitalize; }
+.code { font: 700 2rem/1.2 ui-monospace, monospace; letter-spacing: .1em; margin: .25rem 0; overflow-wrap: anywhere; }
+.table-wrap { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font: .9rem system-ui, sans-serif; }
+th, td { text-align: left; padding: .5rem .6rem; border-bottom: 1px solid var(--line); white-space: nowrap; }
