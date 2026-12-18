@@ -263,7 +263,7 @@ public sealed class AutoAnswerer
     /// <summary>
     /// True when the fact applies to some day in [start, end]: an undated fact never covers a date;
     /// a one-off fact covers From..To (just From when To is null); a recurring fact covers a day
-    /// within its From/To (open when To is null) whose weekday recurs.
+    /// within its From/To (open when To is null) on which its pattern occurs (see <see cref="Recurrence"/>).
     /// </summary>
     internal static bool Covers(CaseFact f, DateOnly start, DateOnly end)
     {
@@ -276,32 +276,10 @@ public sealed class AutoAnswerer
         if (f.Recurrence is null)
             return true;
 
-        var days = RecurrenceDays(f.Recurrence);
-        for (var i = 0; i < 7; i++)
-        {
-            var d = lo.AddDays(i);
-            if (d > hi) break;
-            if (days.Contains(d.DayOfWeek)) return true;
-        }
+        for (var d = lo; d <= hi && d.DayNumber - lo.DayNumber < Recurrence.MaxScanDays; d = d.AddDays(1))
+            if (Recurrence.Occurs(f.Recurrence, d))
+                return true;
         return false;
-    }
-
-    private static HashSet<DayOfWeek> RecurrenceDays(string recurrence)
-    {
-        var set = new HashSet<DayOfWeek>();
-        if (!recurrence.StartsWith("weekly:", StringComparison.Ordinal))
-            return set; // unknown pattern: covers nothing
-        foreach (var token in recurrence["weekly:".Length..].Split(','))
-        {
-            DayOfWeek? day = token.Trim() switch
-            {
-                "Mon" => DayOfWeek.Monday, "Tue" => DayOfWeek.Tuesday, "Wed" => DayOfWeek.Wednesday,
-                "Thu" => DayOfWeek.Thursday, "Fri" => DayOfWeek.Friday, "Sat" => DayOfWeek.Saturday,
-                "Sun" => DayOfWeek.Sunday, _ => null,
-            };
-            if (day is { } d) set.Add(d);
-        }
-        return set;
     }
 
     private static string BuildUserText(Case @case, Message question, Party asker, Party other, FactQuestion q,

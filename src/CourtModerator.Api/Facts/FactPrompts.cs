@@ -50,9 +50,14 @@ public static class FactPrompts
           to that day. If the message gives no usable date, omit them rather than guessing.
         - time_range: 24-hour "HH:mm-HH:mm" in case local time, only when a time is stated
           (4:30 to 10 in the evening -> "16:30-22:00"). Omit when no time is stated.
-        - recurrence: for a repeating pattern, "weekly:" followed by comma-separated days from
-          Mon,Tue,Wed,Thu,Fri,Sat,Sun (e.g. "weekly:Tue,Thu"). Set from to the date the pattern starts
-          (the send date if not stated) and to only if an end is stated.
+        - recurrence: for a repeating pattern, one of:
+          - "weekly:" followed by comma-separated days from Mon,Tue,Wed,Thu,Fri,Sat,Sun
+            (e.g. "weekly:Tue,Thu"), for work and custody schedules.
+          - "monthly:" followed by comma-separated days of the month, 1-31 or "last"
+            (e.g. "monthly:1", "monthly:1,15", "monthly:last"), for ongoing payments due on set days.
+          - "monthly" alone, for an ongoing monthly amount with no stated day ("$600 a month").
+          Set from to the date the pattern starts (the send date if not stated) and to only if an
+          end is stated. A single payment made or due once is not a pattern: omit recurrence.
         - amount/currency: only for payments or support amounts where a number is stated; currency
           "USD" unless another is stated.
         - details: one short plain sentence in the third person naming the parent, saying what was
@@ -137,7 +142,10 @@ public static class FactPrompts
           different item; when they only partly answer the question; when the question asks for more
           than a yes/no or a stated fact (reasons, intentions, opinions, future decisions); or when
           the question is not really a question about these facts.
-        - A to date of "open" means a recurring pattern with no end date.
+        - A to date of "open" means a recurring pattern with no end date. Recurrence "weekly:Tue,Thu"
+          repeats on those weekdays; "monthly:1,15" on those days of each month ("last" is the last
+          day; a day past a short month's end falls on its last day); "monthly" each month with no
+          set day.
         - Facts are listed in order of precedence. When facts stated by the SAME parent conflict, the
           FIRST listed fact takes precedence (a single-date exception overrides a recurring pattern;
           that parent's newer statement overrides their older one). Facts stated by DIFFERENT parents

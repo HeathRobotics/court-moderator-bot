@@ -44,7 +44,7 @@ public sealed partial class FactExtractor
                             "kind": { "type": "string", "enum": ["statement","agreement","claim"] },
                             "from": { "type": "string", "description": "First date the fact applies to, yyyy-MM-dd, in the case time zone." },
                             "to": { "type": "string", "description": "Last date the fact applies to (inclusive), yyyy-MM-dd. Omit for an open-ended recurring pattern." },
-                            "recurrence": { "type": "string", "description": "Repeating pattern, e.g. weekly:Tue,Thu (days Mon,Tue,Wed,Thu,Fri,Sat,Sun). Omit for one-off facts." },
+                            "recurrence": { "type": "string", "description": "Repeating pattern: weekly:Tue,Thu (days Mon,Tue,Wed,Thu,Fri,Sat,Sun), monthly:1,15 (days of the month 1-31 or last), or monthly (each month, no set day). Omit for one-off facts." },
                             "time_range": { "type": "string", "description": "24-hour local time range HH:mm-HH:mm, e.g. 16:30-22:00. Omit when no time is stated." },
                             "details": { "type": "string", "description": "One short third-person sentence of what was said." },
                             "amount": { "type": "number", "description": "Stated amount for a payment or support amount." },
@@ -412,9 +412,6 @@ public sealed partial class FactExtractor
     [GeneratedRegex(@"^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-4]):[0-5]\d$")]
     private static partial Regex TimeRangePattern();
 
-    [GeneratedRegex(@"^weekly:(Mon|Tue|Wed|Thu|Fri|Sat|Sun)(,(Mon|Tue|Wed|Thu|Fri|Sat|Sun))*$")]
-    private static partial Regex RecurrencePattern();
-
     private static CaseFact? Validate(RawFact raw, Message message, Party sender, Party recipient, out string reason)
     {
         reason = string.Empty;
@@ -447,7 +444,7 @@ public sealed partial class FactExtractor
         var recurrence = Blank(raw.Recurrence);
         if (recurrence is not null)
         {
-            if (!RecurrencePattern().IsMatch(recurrence)) { reason = $"recurrence '{recurrence}'"; return null; }
+            if (!Recurrence.IsValid(recurrence)) { reason = $"recurrence '{recurrence}'"; return null; }
             if (from is null) { reason = "recurrence without a start date"; return null; }
         }
         else if (from is not null && to is null)

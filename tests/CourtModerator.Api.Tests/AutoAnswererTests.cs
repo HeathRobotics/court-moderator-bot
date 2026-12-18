@@ -112,6 +112,88 @@ public sealed class AutoAnswererTests : IDisposable
     private Task<AutoAnswer?> Ask(Message q, FactQuestion fq, Dictionary<string, string?>? config = null) =>
         NewAnswerer(config).TryAnswerAsync(q, _todd, _stephanie, fq, CancellationToken.None);
 
+    private static FactQuestion SupportQuestion(DateOnly? from = null, DateOnly? to = null) =>
+        new(FactTopics.ChildSupport, true, from, to);
+
+    /// <summary>An agreement on monthly support: Todd proposed it, Stephanie accepted.</summary>
+    private CaseFact AddMonthlySupportAgreement(string recurrence, DateOnly from, DateOnly? to = null)
+    {
+        var proposal = AddMessage("I'll pay $600 on the 1st of every month starting December", _todd.Id, _stephanie.Id, AskedAt.AddDays(-20));
+        var fact = AddFact(FactTopics.ChildSupport, _todd.Id, from, to,
+            "Todd pays $600 child support on the 1st of each month (agreed)", AskedAt.AddDays(-19),
+            recurrence: recurrence, kind: FactKinds.Agreement, sourceFrom: _stephanie.Id, acceptedMessageId: proposal.Id);
+        return fact;
+    }
+
+    private Task<AutoAnswer?> StephanieAsks(Message q, FactQuestion fq) =>
+        NewAnswerer().TryAnswerAsync(q, _stephanie, _todd, fq, CancellationToken.None);
+
+    [Fact]
+    public async Task MonthlySupportCoversADueDate()
+    {
+        var fact = AddMonthlySupportAgreement("monthly:1", new DateOnly(2026, 12, 1));
+        var q = AddMessage("Is the January 1 payment still $600?", _stephanie.Id, _todd.Id, AskedAt, DeliveryState.Received);
+        EnqueueAnswer("Todd pays $600 child support on the 1st of each month", fact.Id);
+
+        var answer = await StephanieAsks(q, SupportQuestion(new DateOnly(2027, 1, 1)));
+
+        Assert.NotNull(answer);
+        Assert.Equal(fact.Id, Assert.Single(answer.Facts).Id);
+    }
+
+    [Fact]
+    public async Task MonthlySupportDoesNotCoverOtherDays()
+    {
+        AddMonthlySupportAgreement("monthly:1", new DateOnly(2026, 12, 1));
+        var q = AddMessage("Are you paying on January 10?", _stephanie.Id, _todd.Id, AskedAt, DeliveryState.Received);
+
+        Assert.Null(await StephanieAsks(q, SupportQuestion(new DateOnly(2027, 1, 10))));
+        Assert.Empty(_invoker.Calls);
+    }
+
+    [Fact]
+    public async Task MonthlySupportCoversAMonthAskedAbout()
+    {
+        var fact = AddMonthlySupportAgreement("monthly:1", new DateOnly(2026, 12, 1));
+        var q = AddMessage("How much is support in February?", _stephanie.Id, _todd.Id, AskedAt, DeliveryState.Received);
+        EnqueueAnswer("Todd pays $600 child support on the 1st of each month", fact.Id);
+
+        Assert.NotNull(await StephanieAsks(q, SupportQuestion(new DateOnly(2027, 2, 1), new DateOnly(2027, 2, 28))));
+    }
+
+    [Fact]
+    public async Task OngoingMonthlySupportAnswersUndatedQuestion()
+    {
+        var fact = AddMonthlySupportAgreement("monthly", new DateOnly(2026, 12, 1));
+        var q = AddMessage("How much is the monthly support?", _stephanie.Id, _todd.Id, AskedAt, DeliveryState.Received);
+        EnqueueAnswer("Todd pays $600 child support each month", fact.Id);
+
+        Assert.NotNull(await StephanieAsks(q, SupportQuestion()));
+    }
+
+    [Fact]
+    public async Task EndedMonthlySupportDoesNotAnswerLaterMonth()
+    {
+        AddMonthlySupportAgreement("monthly:1", new DateOnly(2026, 6, 1), new DateOnly(2026, 11, 30));
+        var q = AddMessage("Is the January 1 payment $600?", _stephanie.Id, _todd.Id, AskedAt, DeliveryState.Received);
+
+        Assert.Null(await StephanieAsks(q, SupportQuestion(new DateOnly(2027, 1, 1))));
+        Assert.Empty(_invoker.Calls);
+    }
+
+    [Fact]
+    public async Task MonthlyFactPromptShowsOpenEnd()
+    {
+        var fact = AddMonthlySupportAgreement("monthly:1", new DateOnly(2026, 12, 1));
+        var q = AddMessage("Is the January 1 payment still $600?", _stephanie.Id, _todd.Id, AskedAt, DeliveryState.Received);
+        EnqueueAnswer("Todd pays $600 child support on the 1st of each month", fact.Id);
+
+        await StephanieAsks(q, SupportQuestion(new DateOnly(2027, 1, 1)));
+
+        var call = Assert.Single(_invoker.Calls);
+        Assert.Contains("2026-12-01–open | monthly:1", call.UserText);
+    }
+
     [Fact]
     public async Task AnswersFromCoveringFact()
     {

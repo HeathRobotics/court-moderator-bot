@@ -373,6 +373,39 @@ public sealed class FactExtractorTests : IDisposable
         Assert.Null(fact.To);
     }
 
+    [Theory]
+    [InlineData("monthly:1")]
+    [InlineData("monthly:1,15")]
+    [InlineData("monthly:last")]
+    [InlineData("monthly")]
+    public async Task MonthlyPatternKept(string recurrence)
+    {
+        var msg = AddMessage("I'll keep paying $600 support every month", _alice, _bob);
+        Enqueue(Output([Fact("child_support", "sender", "statement", "2026-12-01", details: "Alice pays $600 child support monthly",
+            recurrence: recurrence)]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        var fact = Assert.Single(await FactsFrom(msg));
+        Assert.Equal(recurrence, fact.Recurrence);
+        Assert.Null(fact.To); // ongoing: open-ended, not a single day
+    }
+
+    [Theory]
+    [InlineData("monthly:0")]
+    [InlineData("monthly:32")]
+    [InlineData("monthly:first")]
+    public async Task InvalidMonthlyPatternDropped(string recurrence)
+    {
+        var msg = AddMessage("I'll keep paying $600 support every month", _alice, _bob);
+        Enqueue(Output([Fact("child_support", "sender", "statement", "2026-12-01", details: "Alice pays $600 child support monthly",
+            recurrence: recurrence)]));
+
+        await NewExtractor().ExtractAsync(msg, default);
+
+        Assert.Empty(await FactsFrom(msg));
+    }
+
     [Fact]
     public async Task OneOffWithoutToIsSingleDay()
     {
