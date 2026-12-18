@@ -273,7 +273,7 @@ public sealed partial class FactExtractor
         }
         sb.AppendLine();
 
-        sb.AppendLine($"Message to record facts from ({sender.DisplayName} to {recipient.DisplayName}):");
+        sb.AppendLine($"Message to record facts from ({OneLine(sender.DisplayName)} to {OneLine(recipient.DisplayName)}):");
         sb.AppendLine("<message>");
         sb.AppendLine(NeutralizeFence(message.FinalText ?? ""));
         sb.AppendLine("</message>");
