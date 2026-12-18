@@ -27,6 +27,22 @@ public static class PublicPages
             {
                 request.Path = file;
             }
+            else if ((HttpMethods.IsGet(request.Method) || HttpMethods.IsHead(request.Method))
+                && IsSpaRoute(request.Path))
+            {
+                // React app routes: serve the shell; real files (assets) and unknown extensions pass through.
+                request.Path = "/app/index.html";
+            }
             return next(context);
         });
+
+    /// <summary>True for /app and /app/... paths whose last segment has no file extension.</summary>
+    private static bool IsSpaRoute(PathString path)
+    {
+        var value = path.Value ?? string.Empty;
+        if (value.Equals("/app", StringComparison.OrdinalIgnoreCase)) return true;
+        if (!value.StartsWith("/app/", StringComparison.OrdinalIgnoreCase)) return false;
+        var last = value[(value.LastIndexOf('/') + 1)..];
+        return !last.Contains('.');
+    }
 }
