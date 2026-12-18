@@ -286,7 +286,7 @@ public sealed partial class FactExtractor
 
     internal static string NeutralizeFence(string text) => MessageFence.Replace(text, "[tag removed]");
 
-    private static string OneLine(string s) => s.ReplaceLineEndings(" ");
+    internal static string OneLine(string s) => s.ReplaceLineEndings(" ");
 
     // ---------------------------------------------------------------- parsing & validation
 
