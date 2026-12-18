@@ -100,7 +100,10 @@ public sealed class DecisionApplier
         var recentContext = await ModerationContext.BuildAsync(
             _db, message.CaseId, messageId, message.FromPartyId, ct);
 
-        var request = new ModerationRequest(message.OriginalText, recentContext);
+        var zone = Facts.FactExtractor.ResolveZone(@case.TimeZone);
+        var sentAtLocal = TimeZoneInfo.ConvertTime(message.CreatedAt, zone)
+            .ToString("ddd yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+        var request = new ModerationRequest(message.OriginalText, recentContext, sentAtLocal, zone.Id);
 
         ModerationResult? result = null;
         try

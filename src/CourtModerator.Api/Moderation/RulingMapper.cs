@@ -1,5 +1,6 @@
 using System.Text.Json;
 using CourtModerator.Api.Domain;
+using CourtModerator.Api.Facts;
 
 namespace CourtModerator.Api.Moderation;
 
@@ -51,6 +52,43 @@ public static class RulingMapper
             suggestedRewrite = null;
 
         // Relevance is recorded but no longer decides delivery: tone alone sets the tier.
-        return new ModerationResult(tier, relevant, rationale, suggestedRewrite);
+        var question = tier == MessageTier.Clean ? MapQuestion(root) : null;
+        return new ModerationResult(tier, relevant, rationale, suggestedRewrite, question);
+    }
+
+    // Never throws: anything malformed simply means "no question".
+    private static FactQuestion? MapQuestion(JsonElement root)
+    {
+        if (!root.TryGetProperty("question", out var q) || q.ValueKind != JsonValueKind.Object)
+            return null;
+
+        var topic = Str(q, "topic");
+        if (topic is null || !FactTopics.All.Contains(topic))
+            return null;
+
+        var about = Str(q, "about");
+        if (about is not ("other_parent" or "self"))
+            return null;
+
+        if (!TryDate(q, "from", out var from) || !TryDate(q, "to", out var to))
+            return null;
+
+        return new FactQuestion(topic, about == "other_parent", from, to);
+    }
+
+    private static string? Str(JsonElement o, string name) =>
+        o.TryGetProperty(name, out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+
+    // Absent/empty is fine (null date); present but unparsable fails.
+    private static bool TryDate(JsonElement o, string name, out DateOnly? date)
+    {
+        date = null;
+        var s = Str(o, name);
+        if (string.IsNullOrWhiteSpace(s)) return true;
+        if (!DateOnly.TryParseExact(s, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None, out var d))
+            return false;
+        date = d;
+        return true;
     }
 }

@@ -31,6 +31,25 @@ public sealed class AnthropicInvoker : IAnthropicInvoker
                 "suggested_rewrite": {
                     "type": "string",
                     "description": "Neutral, polite rewrite the sender may send instead. Provide for Heated and Abusive; omit for Clean and never for Crisis."
+                },
+                "question": {
+                    "type": "object",
+                    "description": "Present only when the entire message is a single factual question to the other parent about one topic. Omit for mixed messages, proposals, requests and anything not Clean.",
+                    "properties": {
+                        "topic": {
+                            "type": "string",
+                            "enum": ["child_support","alimony","work_schedule","custody_schedule"]
+                        },
+                        "about": {
+                            "type": "string",
+                            "enum": ["other_parent","self"],
+                            "description": "Whose fact is asked about: the other parent's, or the asker's own."
+                        },
+                        "from": { "type": "string", "description": "First date asked about, YYYY-MM-DD, in the case time zone. Omit if no date." },
+                        "to": { "type": "string", "description": "Last date asked about, YYYY-MM-DD. Omit for a single date or no date." }
+                    },
+                    "required": ["topic","about"],
+                    "additionalProperties": false
                 }
             },
             "required": ["tier","relevant","rationale"],

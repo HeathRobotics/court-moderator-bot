@@ -164,4 +164,22 @@ public sealed class ClaudeModeratorTests
 
     private static int CountOf(string haystack, string needle) =>
         (haystack.Length - haystack.Replace(needle, string.Empty, StringComparison.OrdinalIgnoreCase).Length) / needle.Length;
+
+    [Fact]
+    public void PromptDescribesQuestionRule()
+    {
+        Assert.Contains("only a factual question", ModerationPrompt.System);
+    }
+
+    [Fact]
+    public async Task UserTextCarriesSendTimeAndZone()
+    {
+        var invoker = new FakeAnthropicInvoker("""{"tier":"Clean","relevant":true,"rationale":"r"}""");
+        await new ClaudeModerator(invoker).ModerateAsync(
+            new ModerationRequest("hi", Array.Empty<ContextMessage>(), "Thu 2026-12-17 09:12", "America/Chicago"),
+            CancellationToken.None);
+
+        Assert.Contains("Thu 2026-12-17 09:12", invoker.LastUserText);
+        Assert.Contains("America/Chicago", invoker.LastUserText);
+    }
 }
