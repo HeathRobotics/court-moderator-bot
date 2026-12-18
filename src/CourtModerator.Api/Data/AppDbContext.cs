@@ -87,6 +87,7 @@ public class AppDbContext : DbContext, Microsoft.AspNetCore.DataProtection.Entit
             e.Property(m => m.Authorship).HasConversion<string>();
             e.Property(m => m.Tier).HasConversion<string>();
             e.Property(m => m.DeliveryState).HasConversion<string>();
+            e.HasIndex(m => new { m.DeliveryState, m.FactsExtractedAt });
             e.HasIndex(m => m.ProviderMessageSid)
                 .IsUnique()
                 .HasFilter("[ProviderMessageSid] IS NOT NULL");

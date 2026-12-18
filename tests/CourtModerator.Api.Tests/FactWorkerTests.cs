@@ -183,4 +183,26 @@ public sealed class FactWorkerTests : IDisposable
         Add("undelivered", 12, DeliveryState.Undelivered);
         Assert.True(await Ready(T0.AddMinutes(20)));
     }
+
+    [Fact]
+    public async Task TimeoutCancellationCountsAsAttemptAndDoesNotThrow()
+    {
+        var id = Add("first", 10);
+        var invoker = new FakeAnthropicInvoker(new TaskCanceledException("timeout"));
+        using var scope = _services.CreateScope();
+        // Swap the invoker for this worker only.
+        var sc = new ServiceCollection();
+        sc.AddSingleton(new DbContextOptionsBuilder<AppDbContext>().UseSqlite(_connection).Options);
+        sc.AddScoped(sp => new AppDbContext(sp.GetRequiredService<DbContextOptions<AppDbContext>>()));
+        sc.AddSingleton<CourtModerator.Api.Moderation.IAnthropicInvoker>(invoker);
+        sc.AddSingleton<TimeProvider>(new FixedTime(Now));
+        sc.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        sc.AddLogging();
+        sc.AddScoped<FactExtractor>();
+        using var sp2 = sc.BuildServiceProvider();
+        var worker = new FactWorker(sp2.GetRequiredService<IServiceScopeFactory>(), new FixedTime(Now), NullLogger<FactWorker>.Instance);
+
+        Assert.Equal(0, await worker.RunOnceAsync(CancellationToken.None));
+        Assert.Equal(1, Load(id).FactsAttempts);
+    }
 }

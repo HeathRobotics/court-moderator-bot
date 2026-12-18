@@ -9,7 +9,7 @@ namespace CourtModerator.Api.Facts;
 /// <summary>
 /// Extracts case facts from delivered messages, oldest first within each case, retrying failures.
 /// The same loop is the backfill on first start: every pre-existing Delivered message is pending.
-/// Never creates or relays messages.
+/// Never creates or relays messages. Assumes a single replica (infra/main.bicep maxReplicas: 1).
 /// </summary>
 public sealed class FactWorker : BackgroundService
 {
@@ -35,7 +35,7 @@ public sealed class FactWorker : BackgroundService
             {
                 await RunOnceAsync(stoppingToken);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
                 _logger.LogError(ex, "Fact extraction pass failed");
             }
@@ -66,7 +66,16 @@ public sealed class FactWorker : BackgroundService
 
         var processed = 0;
         foreach (var caseId in caseIds)
-            processed += await ProcessCaseAsync(caseId, ct);
+        {
+            try
+            {
+                processed += await ProcessCaseAsync(caseId, ct);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                _logger.LogError(ex, "Fact extraction failed for case {CaseId}", caseId);
+            }
+        }
         return processed;
     }
 
@@ -96,7 +105,7 @@ public sealed class FactWorker : BackgroundService
                 await extractor.ExtractAsync(id, ct);
                 processed++;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 _logger.LogWarning(ex, "Fact extraction failed for message {MessageId}", id);
                 await RecordFailureAsync(id, ct);
@@ -124,7 +133,7 @@ public sealed class FactWorker : BackgroundService
             }
             await db.SaveChangesAsync(ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _logger.LogError(ex, "Could not record fact extraction failure for message {MessageId}", messageId);
         }

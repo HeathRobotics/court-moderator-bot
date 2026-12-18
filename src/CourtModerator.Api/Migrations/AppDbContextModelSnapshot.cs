@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261218031257_AddCaseFacts";
+    public override string LastMigrationId => "20261218032823_AddFactsPendingIndex";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -314,7 +314,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<string>("DeliveryState")
                     .IsRequired()
-                    .HasColumnType("nvarchar(max)");
+                    .HasColumnType("nvarchar(450)");
 
                 b.Property<int>("FactsAttempts")
                     .HasColumnType("int");
@@ -365,6 +365,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasFilter("[RelayMessageSid] IS NOT NULL");
 
                 b.HasIndex("ToPartyId");
+
+                b.HasIndex("DeliveryState", "FactsExtractedAt");
 
                 b.ToTable("Messages");
             });
