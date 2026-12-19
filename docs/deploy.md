@@ -139,6 +139,7 @@ A clean, purely factual question to the other parent (work schedule, custody sch
 
 ## Day to day
 - **Deploy:** merge to `main`.
+  - If Azure login fails with `AADSTS700213 ... No matching federated identity record`, GitHub has changed the subject format it presents. Add the subject from the error as another federated credential on `gh-court-moderator-deploy` (`infra/bootstrap.sh` creates both the name-based and the id-based forms).
 - **Logs:** Azure portal → `ca-courtmod-api` → Log stream, or Log Analytics (`ContainerAppConsoleLogs_CL`).
 - **Cold start:** the first text after an idle period wakes the app, which takes a few seconds and stays within Twilio's 15-second limit. If cold starts ever cause trouble, set `minReplicas: 1` in `infra/main.bicep` (a few dollars a month).
 - **Never raise `maxReplicas` above 1** until the audit floor gets a database-level lock (`sp_getapplock`).
