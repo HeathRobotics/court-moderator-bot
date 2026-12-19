@@ -99,7 +99,7 @@ public sealed class RephraseHandler
             pending.RelayMessageSid =
                 await _smsSender.RelayAsync(twilioNumber, recipient.PhoneE164, relayBody, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _logger.LogError(ex, "Send-as-written delivery failed for message {MessageId}; holding", pending.Id);
             pending.DeliveryState = DeliveryState.Held;
@@ -149,7 +149,7 @@ public sealed class RephraseHandler
         {
             pending.RelayMessageSid = await _smsSender.RelayAsync(twilioNumber, recipient.PhoneE164, relayBody, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _logger.LogError(ex, "AI-version delivery failed for message {MessageId}; holding", pending.Id);
             pending.DeliveryState = DeliveryState.Held;
@@ -200,7 +200,7 @@ public sealed class RephraseHandler
                 ("rewriteRationale", ruling.Rationale),
             ];
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _logger.LogError(ex, "Moderating the suggested rewrite for message {MessageId} failed; holding", pending.Id);
             extras =
@@ -222,7 +222,7 @@ public sealed class RephraseHandler
         {
             await _smsSender.SendAsync(twilioNumber, sender.PhoneE164, SmsCopy.RewriteNotSent, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _logger.LogError(ex, "Sender notification failed for message {MessageId}", pending.Id);
             throw;

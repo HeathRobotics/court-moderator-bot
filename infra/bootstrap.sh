@@ -58,14 +58,21 @@ if [[ -z "$APP_ID" ]]; then
   APP_ID=$(az ad app create --display-name "$DEPLOYER_APP" --query appId -o tsv)
 fi
 SP_ID=$(az ad sp show --id "$APP_ID" --query id -o tsv 2>/dev/null || az ad sp create --id "$APP_ID" --query id -o tsv)
-if ! az ad app federated-credential list --id "$APP_ID" --query "[].subject" -o tsv | grep -qx "repo:$REPO:environment:production"; then
-  az ad app federated-credential create --id "$APP_ID" --parameters "{
-    \"name\": \"github-production\",
-    \"issuer\": \"https://token.actions.githubusercontent.com\",
-    \"subject\": \"repo:$REPO:environment:production\",
-    \"audiences\": [\"api://AzureADTokenExchange\"]
-  }" -o none
-fi
+# GitHub may present either subject format: by name, or by immutable owner/repo ids.
+OWNER_ID=$(gh api "repos/$REPO" --jq .owner.id)
+REPO_ID=$(gh api "repos/$REPO" --jq .id)
+for cred in "github-production|repo:$REPO:environment:production" \
+            "github-production-ids|repo:${REPO%%/*}@$OWNER_ID/${REPO#*/}@$REPO_ID:environment:production"; do
+  name=${cred%%|*}; subject=${cred#*|}
+  if ! az ad app federated-credential list --id "$APP_ID" --query "[].subject" -o tsv | grep -qxF "$subject"; then
+    az ad app federated-credential create --id "$APP_ID" --parameters "{
+      \"name\": \"$name\",
+      \"issuer\": \"https://token.actions.githubusercontent.com\",
+      \"subject\": \"$subject\",
+      \"audiences\": [\"api://AzureADTokenExchange\"]
+    }" -o none
+  fi
+done
 RG_ID=$(az group show -n "$RG" --query id -o tsv)
 for role in Contributor "Role Based Access Control Administrator"; do
   az role assignment create --assignee-object-id "$SP_ID" --assignee-principal-type ServicePrincipal \

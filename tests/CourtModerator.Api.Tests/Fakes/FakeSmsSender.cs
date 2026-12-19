@@ -39,6 +39,7 @@ public sealed class FakeSmsSender : ISmsSender
 
     public Task<string?> SendAsync(string fromE164, string toE164, string body, CancellationToken ct)
     {
+        ct.ThrowIfCancellationRequested();
         if (ThrowOnSend is not null) throw ThrowOnSend;
         if (ThrowOnSendTo is not null && toE164 == ThrowOnSendTo) throw ThrowOnSendToException;
         _sent.Add((fromE164, toE164, body));

@@ -126,7 +126,7 @@ public sealed class DecisionApplier
             // Enforced here too (not only in RulingMapper) so no IModerator can bypass it.
             result = await _moderator.ModerateAsync(request, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             // Fail-safe: park the message as Held; never forward unmoderated content.
             _logger.LogError(ex, "Moderation failed for message {MessageId}; holding", messageId);
@@ -226,7 +226,7 @@ public sealed class DecisionApplier
                 message.RelayMessageSid =
                     await _smsSender.RelayAsync(twilioNumber, recipientParty.PhoneE164, relayBody, ct);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!ct.IsCancellationRequested)
             {
                 _logger.LogError(ex, "Delivery send failed for message {MessageId}; holding", message.Id);
                 message.DeliveryState = DeliveryState.Held;
@@ -256,7 +256,37 @@ public sealed class DecisionApplier
     /// or failed: the asker never got the answer, so record that and relay the question after all.
     /// Only the first report acts (the AutoAnswered → Received claim is conditional).
     /// </summary>
-    public async Task RelayUndeliveredAnswerAsync(Guid messageId, string carrierStatus, int? errorCode, CancellationToken ct)
+    public Task RelayUndeliveredAnswerAsync(Guid messageId, string carrierStatus, int? errorCode, CancellationToken ct) =>
+        RelayAnswerNotReceivedAsync(messageId, "asker_sms_undelivered", carrierStatus, errorCode, ct);
+
+    /// <summary>How old an unconfirmed answer must be before the sweep relays it (another instance may be mid-send).</summary>
+    internal static readonly TimeSpan UnsentAnswerMinAge = TimeSpan.FromMinutes(2);
+
+    /// <summary>Older unconfirmed answers are left alone: relaying a day-old question would only confuse.</summary>
+    internal static readonly TimeSpan UnsentAnswerMaxAge = TimeSpan.FromDays(1);
+
+    /// <summary>
+    /// Startup sweep: an answer saved but never confirmed sent (no provider SID) means the process stopped
+    /// mid-send, so the asker may never have got it. Relay those questions. If the text did go out, the
+    /// asker gets both, which is the safe direction; the floor says delivery was unconfirmed.
+    /// </summary>
+    public async Task RelayUnsentAnswersAsync(CancellationToken ct)
+    {
+        var now = _clock.GetUtcNow();
+        // SQLite cannot compare DateTimeOffset, so the time filter runs in memory.
+        var unsent = await _db.Messages.AsNoTracking()
+            .Where(m => m.DeliveryState == DeliveryState.AutoAnswered && m.AutoAnswerSid == null)
+            .Select(m => new { m.Id, m.CreatedAt })
+            .ToListAsync(ct);
+        foreach (var m in unsent.Where(m => now - m.CreatedAt >= UnsentAnswerMinAge && now - m.CreatedAt <= UnsentAnswerMaxAge))
+        {
+            _logger.LogWarning("Auto-answer for question {MessageId} was never confirmed sent; relaying the question", m.Id);
+            await RelayAnswerNotReceivedAsync(m.Id, "asker_sms_unconfirmed", null, null, ct);
+        }
+    }
+
+    private async Task RelayAnswerNotReceivedAsync(Guid messageId, string reason, string? carrierStatus, int? errorCode,
+        CancellationToken ct)
     {
         var claimed = await _db.Messages
             .Where(m => m.Id == messageId && m.DeliveryState == DeliveryState.AutoAnswered)
@@ -274,12 +304,12 @@ public sealed class DecisionApplier
         UndoAutoAnswer(message);
         await _db.SaveChangesAsync(ct);
 
-        _logger.LogWarning("Auto-answer to the asker of question {MessageId} was {Status} (error {ErrorCode}); relaying the question",
-            messageId, carrierStatus, errorCode);
+        _logger.LogWarning("Auto-answer to the asker of question {MessageId} not received ({Reason}, {Status}, error {ErrorCode}); relaying the question",
+            messageId, reason, carrierStatus, errorCode);
         await _auditLog.AppendAsync(message.CaseId, "question.auto-answer-failed",
             MessageSnapshot.Build(message, decision,
                 ("answer", answer),
-                ("reason", "asker_sms_undelivered"),
+                ("reason", reason),
                 ("carrierStatus", carrierStatus),
                 ("errorCode", errorCode)),
             ct);
@@ -354,7 +384,7 @@ public sealed class DecisionApplier
             otherBody = AutoAnswerCopy.ForOther(answer.AnswerText, asker, other, source, sourceParty, question, timeZone);
             sourceNote = AutoAnswerCopy.SourceNote(source, sourceParty, timeZone);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _logger.LogWarning(ex, "Auto-answer failed for question {MessageId}; relaying instead", message.Id);
             return false;
@@ -365,6 +395,11 @@ public sealed class DecisionApplier
         message.AutoAnswerFactIds = JsonSerializer.Serialize(answer.Facts.Select(f => f.Id));
         message.AutoAnswerSource = sourceNote;
         await _db.SaveChangesAsync(ct);
+
+        // Saved as AutoAnswered, the job is no longer retried: a shutdown from here on must not strand the
+        // question, so finish recording and texting without the shutdown token (a few seconds at most).
+        // A hard crash in this window is caught by RelayUnsentAnswersAsync on the next start.
+        ct = CancellationToken.None;
 
         try
         {
@@ -378,7 +413,7 @@ public sealed class DecisionApplier
                     ("answerModel", answer.AnswerModel)),
                 ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             // Saved as AutoAnswered but unrecorded, and the job is not retried (no longer Received):
             // relay (best effort) rather than leave the question lost.
@@ -391,22 +426,27 @@ public sealed class DecisionApplier
         {
             message.AutoAnswerSid = await _smsSender.SendTrackedAsync(twilioNumber, asker.PhoneE164, askerBody, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex)
         {
-            // The asker never got the answer: relay the question instead, and say so on the floor.
-            _logger.LogError(ex, "Auto-answer text to the asker failed for question {MessageId}; relaying instead", message.Id);
+            // ct is None here, so any OperationCanceledException is an HTTP timeout, not a shutdown.
+            // Twilio refusing the send (ApiException) means the asker never got it. Anything else (a timeout
+            // or dropped connection) may have reached Twilio: relay anyway, the safe direction, and say on the
+            // floor that delivery is unknown.
+            var refused = ex is Twilio.Exceptions.ApiException;
+            _logger.LogError(ex, "Auto-answer text to the asker {Outcome} for question {MessageId}; relaying instead",
+                refused ? "was refused" : "had an unknown outcome", message.Id);
             UndoAutoAnswer(message);
             try
             {
                 await _auditLog.AppendAsync(caseId, "question.auto-answer-failed",
                     MessageSnapshot.Build(message, decision,
                         ("answer", answer.AnswerText),
-                        ("reason", "asker_sms_failed"),
+                        ("reason", refused ? "asker_sms_failed" : "asker_sms_delivery_unknown"),
                         ("exceptionType", ex.GetType().Name),
                         ("errorCode", DeliveryReceipts.ErrorCode(ex))),
                     ct);
             }
-            catch (Exception floorEx) when (floorEx is not OperationCanceledException)
+            catch (Exception floorEx) when (!ct.IsCancellationRequested)
             {
                 _logger.LogError(floorEx, "Floor append failed for auto-answer failure of question {MessageId}", message.Id);
             }
@@ -421,7 +461,7 @@ public sealed class DecisionApplier
             if (other.UserId is { } userId && !await TextsPaused.IsPausedAsync(_db, userId, ct))
                 await _smsSender.SendAsync(twilioNumber, other.PhoneE164, otherBody, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _logger.LogError(ex, "Auto-answer notice to the other parent failed for question {MessageId}", message.Id);
         }
@@ -529,7 +569,7 @@ public sealed class DecisionApplier
         {
             await _smsSender.SendAsync(twilioNumber, senderParty.PhoneE164, body, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _logger.LogError(ex, "Sender notification failed for message {MessageId}", messageId);
             throw;

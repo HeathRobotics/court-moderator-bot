@@ -183,6 +183,17 @@ public sealed class AutoAnswerer
             return null;
         }
 
+        // The winner was checked for holes before the call; an older cited fact may have been changed
+        // by a message that could not be read after it.
+        var oldestCited = cited.Min(f => f.SourceSentAt);
+        if (oldestCited < winner.SourceSentAt
+            && await FactRecord.GivenUpBetweenAsync(_db, question.CaseId, oldestCited, question.CreatedAt, ct))
+        {
+            _logger.LogInformation("Answer for question {MessageId} cites a fact a later unreadable message may have changed; relaying instead.",
+                question.Id);
+            return null;
+        }
+
         var text = FactExtractor.OneLine(answer).Trim();
         // A payment someone says they made is only ever reported as what they said: the answer must
         // start with "<claimant> said", and all cited claims must come from that one parent.
@@ -229,8 +240,8 @@ public sealed class AutoAnswerer
 
     /// <summary>
     /// With no date asked: a payment claim only when recent (its date and when it was said within
-    /// <see cref="RecentClaimDays"/>); any other fact only when undated, an open-ended or still
-    /// running pattern, or a one-off covering the question's local send date.
+    /// <see cref="RecentClaimDays"/>); any other fact only when undated, a pattern that has started
+    /// and not ended, or a one-off covering the question's local send date.
     /// </summary>
     internal static bool AppliesNow(CaseFact f, DateOnly askedOn, TimeZoneInfo zone)
     {
@@ -243,7 +254,7 @@ public sealed class AutoAnswerer
         if (f.From is not { } from)
             return true;
         if (f.Recurrence is not null)
-            return f.To is not { } to || to >= askedOn;
+            return from <= askedOn && (f.To is not { } to || to >= askedOn);
         return from <= askedOn && EffectiveTo(f) >= askedOn;
     }
 
