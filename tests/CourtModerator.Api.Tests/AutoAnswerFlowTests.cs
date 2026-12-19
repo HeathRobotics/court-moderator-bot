@@ -258,6 +258,165 @@ public sealed class AutoAnswerFlowTests : IDisposable
         Assert.Equal(["question.auto-answered", "question.auto-answer-failed", "message.delivered"], events);
     }
 
+    private async Task<string?> FailedReasonAsync()
+    {
+        var failed = Assert.Single(await Floor(), e => e.EventType == "question.auto-answer-failed");
+        using var doc = JsonDocument.Parse(failed.PayloadJson);
+        return doc.RootElement.GetProperty("reason").GetString();
+    }
+
+    [Fact]
+    public async Task AskerSmsRefusedByTwilioIsRecordedAsFailed()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+        _sms.ThrowOnSendTo = ToddPhone;
+        _sms.ThrowOnSendToException = new Twilio.Exceptions.ApiException(21211, 400, "Invalid 'To' number", "", null, null);
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        await AssertRelayedAfterFailureAsync(q);
+        Assert.Equal("asker_sms_failed", await FailedReasonAsync());
+    }
+
+    [Fact]
+    public async Task AskerSmsTimeoutRelaysAndIsRecordedAsUnknown()
+    {
+        // HttpClient reports a timeout as TaskCanceledException: it must not escape as a shutdown.
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+        _sms.ThrowOnSendTo = ToddPhone;
+        _sms.ThrowOnSendToException = new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout");
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        await AssertRelayedAfterFailureAsync(q);
+        Assert.Equal("asker_sms_delivery_unknown", await FailedReasonAsync());
+    }
+
+    [Fact]
+    public async Task AskerSmsConnectionErrorIsRecordedAsUnknown()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+        _sms.ThrowOnSendTo = ToddPhone;
+        _sms.ThrowOnSendToException = new System.Net.Http.HttpRequestException("connection reset");
+
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+
+        await AssertRelayedAfterFailureAsync(q);
+        Assert.Equal("asker_sms_delivery_unknown", await FailedReasonAsync());
+    }
+
+    private async Task AssertRelayedAfterFailureAsync(Message q)
+    {
+        var m = await Reload(q.Id);
+        Assert.Equal(DeliveryState.Delivered, m.DeliveryState);
+        Assert.Null(m.AutoAnswerText);
+        Assert.Equal([StephaniePhone], _sms.RelayedTo);
+    }
+
+    /// <summary>Cancels the token once the auto-answer is on the floor (a shutdown landing mid-answer).</summary>
+    private sealed class CancelAfterAuditLog(IAuditLog inner, string cancelAfter, CancellationTokenSource cts) : IAuditLog
+    {
+        public async Task<AuditEntry> AppendAsync(Guid caseId, string eventType, object payload, CancellationToken ct)
+        {
+            var entry = await inner.AppendAsync(caseId, eventType, payload, ct);
+            if (eventType == cancelAfter)
+                await cts.CancelAsync();
+            return entry;
+        }
+        public Task<bool> VerifyAsync(CancellationToken ct) => inner.VerifyAsync(ct);
+        public IAsyncEnumerable<AuditEntry> ReadAsync(Guid caseId, CancellationToken ct) => inner.ReadAsync(caseId, ct);
+    }
+
+    [Fact]
+    public async Task ShutdownAfterAnswerIsSavedStillTextsTheAsker()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+        using var cts = new CancellationTokenSource();
+        var configuration = new ConfigurationBuilder().Build();
+        var moderator = Moderator(question: WorkThursday);
+        var audit = new CancelAfterAuditLog(_auditLog, "question.auto-answered", cts);
+        var applier = new DecisionApplier(_db, moderator, _sms, audit, NullLogger<DecisionApplier>.Instance,
+            new RephraseHandler(_db, _sms, audit, moderator, NullLogger<RephraseHandler>.Instance),
+            null, new AutoAnswerer(_db, _invoker, configuration, NullLogger<AutoAnswerer>.Instance), configuration);
+
+        await applier.ApplyAsync(q.Id, cts.Token);
+
+        Assert.Equal([ToddPhone], _sms.TrackedTo);
+        var m = await Reload(q.Id);
+        Assert.Equal(DeliveryState.AutoAnswered, m.DeliveryState);
+        Assert.Equal(_sms.LastTrackedSid, m.AutoAnswerSid);
+    }
+
+    /// <summary>An answer saved but never confirmed sent (the process died mid-send).</summary>
+    private async Task<Message> AnsweredButUnsentAsync(TimeSpan age)
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+        _db.ChangeTracker.Clear();
+        var tracked = await _db.Messages.SingleAsync(m => m.Id == q.Id);
+        tracked.AutoAnswerSid = null;
+        tracked.CreatedAt = DateTimeOffset.UtcNow - age;
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+        return tracked;
+    }
+
+    [Fact]
+    public async Task UnsentAnswerIsRelayedBySweep()
+    {
+        var q = await AnsweredButUnsentAsync(TimeSpan.FromMinutes(10));
+
+        await Applier(Moderator()).RelayUnsentAnswersAsync(CancellationToken.None);
+
+        var m = await Reload(q.Id);
+        Assert.Equal(DeliveryState.Delivered, m.DeliveryState);
+        Assert.Null(m.AutoAnswerText);
+        Assert.Equal([StephaniePhone], _sms.RelayedTo);
+        Assert.Equal("asker_sms_unconfirmed", await FailedReasonAsync());
+    }
+
+    [Theory]
+    [InlineData(0.5)]     // may still be mid-send in another instance
+    [InlineData(60 * 25)] // too old to relay now
+    public async Task SweepLeavesAnswersOutsideTheWindow(double ageMinutes)
+    {
+        var q = await AnsweredButUnsentAsync(TimeSpan.FromMinutes(ageMinutes));
+
+        await Applier(Moderator()).RelayUnsentAnswersAsync(CancellationToken.None);
+
+        Assert.Equal(DeliveryState.AutoAnswered, (await Reload(q.Id)).DeliveryState);
+        Assert.Empty(_sms.RelayedTo);
+    }
+
+    [Fact]
+    public async Task SweepLeavesSentAnswers()
+    {
+        var fact = AddFact();
+        var q = AddQuestion();
+        EnqueueAnswer(Answer, fact.Id);
+        await Applier(Moderator(question: WorkThursday)).ApplyAsync(q.Id, CancellationToken.None);
+        _db.ChangeTracker.Clear();
+        var tracked = await _db.Messages.SingleAsync(m => m.Id == q.Id);
+        tracked.CreatedAt = DateTimeOffset.UtcNow.AddMinutes(-10);
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+
+        await Applier(Moderator()).RelayUnsentAnswersAsync(CancellationToken.None);
+
+        Assert.Equal(DeliveryState.AutoAnswered, (await Reload(q.Id)).DeliveryState);
+        Assert.Empty(_sms.RelayedTo);
+    }
+
     [Fact]
     public async Task AnswerToAskerIsDeliveryTracked()
     {

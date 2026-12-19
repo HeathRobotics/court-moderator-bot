@@ -58,10 +58,20 @@ public sealed class ModerationWorker : BackgroundService
         {
             await RequeueReceivedAsync(stoppingToken);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
         {
             // Never let the sweep kill the worker; new jobs must still drain.
             _logger.LogError(ex, "Startup sweep of Received messages failed");
+        }
+
+        try
+        {
+            await using var scope = _scopeFactory.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<DecisionApplier>().RelayUnsentAnswersAsync(stoppingToken);
+        }
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+        {
+            _logger.LogError(ex, "Startup sweep of unconfirmed auto-answers failed");
         }
 
         await foreach (var job in _queue.DequeueAllAsync(stoppingToken))
@@ -72,7 +82,7 @@ public sealed class ModerationWorker : BackgroundService
                 var applier = scope.ServiceProvider.GetRequiredService<DecisionApplier>();
                 await applier.ApplyAsync(job, stoppingToken);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
             {
                 _logger.LogError(
                     ex,

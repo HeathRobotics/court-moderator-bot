@@ -28,7 +28,7 @@ public static class DeliveryReceipts
         {
             await sms.SendAsync(fromE164, toE164, body, ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             logger.LogError(ex, "Delivery receipt for message {MessageId} could not be sent", messageId);
         }

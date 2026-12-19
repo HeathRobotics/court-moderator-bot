@@ -577,6 +577,35 @@ public sealed class AutoAnswererTests : IDisposable
         Assert.NotNull(await Ask(Question(), WorkQuestion(Thursday)));
     }
 
+    [Fact]
+    public async Task GivenUpMessageAfterOlderCitedFactMeansNull()
+    {
+        // Her Thursday pattern, then an unreadable message, then a one-off for this Thursday.
+        var pattern = AddFact(FactTopics.WorkSchedule, _stephanie.Id, new DateOnly(2026, 11, 1), null,
+            "Stephanie works 4:30 PM to 10 PM on Thursdays", AskedAt.AddDays(-10), recurrence: "weekly:Thu");
+        GiveUp(AddMessage("Change of plans for my Thursdays", _stephanie.Id, _todd.Id, AskedAt.AddDays(-6)));
+        var oneOff = AddFact(FactTopics.WorkSchedule, _stephanie.Id, Thursday, Thursday,
+            "Stephanie is working Thursday", AskedAt.AddDays(-3));
+        EnqueueAnswer("Stephanie is working 4:30 PM to 10 PM on Thursday December 17th", oneOff.Id, pattern.Id);
+
+        Assert.Null(await Ask(Question(), WorkQuestion(Thursday)));
+        Assert.Single(_invoker.Calls);
+    }
+
+    // ---------------------------------------------------------------- N5: patterns not started yet
+
+    [Fact]
+    public void RecurringFactNotStartedYetDoesNotApplyNow()
+    {
+        var future = new CaseFact { Recurrence = "weekly:Tue", From = new DateOnly(2027, 3, 1), Kind = FactKinds.Statement };
+        var started = new CaseFact { Recurrence = "weekly:Tue", From = new DateOnly(2026, 12, 1), Kind = FactKinds.Statement };
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+        var askedOn = DateOnly.FromDateTime(AskedAt.UtcDateTime);
+
+        Assert.False(AutoAnswerer.AppliesNow(future, askedOn, zone));
+        Assert.True(AutoAnswerer.AppliesNow(started, askedOn, zone));
+    }
+
     // ---------------------------------------------------------------- I3: agreements made up by the asker
 
     [Fact]

@@ -307,11 +307,17 @@ public sealed class DecisionApplierTests : IDisposable
     [Fact]
     public async Task ModeratorCancellationPropagates()
     {
-        var moderator = new FakeModerator(_ => throw new OperationCanceledException());
+        // A shutdown: the worker's token is cancelled and the moderator call observes it.
+        using var cts = new CancellationTokenSource();
+        var moderator = new FakeModerator(_ =>
+        {
+            cts.Cancel();
+            throw new OperationCanceledException(cts.Token);
+        });
         var applier = BuildApplier(moderator);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => applier.ApplyAsync(MessageId, CancellationToken.None));
+            () => applier.ApplyAsync(MessageId, cts.Token));
 
         var events = await AuditEventTypesAsync();
         Assert.DoesNotContain("message.held", events);
@@ -502,6 +508,32 @@ public sealed class DecisionApplierTests : IDisposable
         var p = SnapshotAssert.Snapshot(await SingleEventAsync("message.send_failed"));
         Assert.Equal("21610", p.Str("errorCode"));
         Assert.Equal(receipt.Body, p.Str("senderReceipt"));
+    }
+
+    [Fact]
+    public async Task RelayTimeoutHoldsAndTellsSender()
+    {
+        // HttpClient reports a timeout as TaskCanceledException; with no shutdown it is a send failure.
+        _smsSender.ThrowOnRelay = new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout");
+        var moderator = new FakeModerator(_ => new ModerationResult(MessageTier.Clean, true, "Fine", null));
+
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        Assert.Equal(DeliveryState.Held, (await ReloadMessageAsync()).DeliveryState);
+        var receipt = Assert.Single(_smsSender.Sent);
+        Assert.Equal(SmsCopy.NotDeliveredTemporary("Bob"), receipt.Body);
+        await SingleEventAsync("message.send_failed");
+    }
+
+    [Fact]
+    public async Task ModeratorTimeoutHolds()
+    {
+        var moderator = new FakeModerator(_ => throw new TaskCanceledException("timeout"));
+
+        await BuildApplier(moderator).ApplyAsync(MessageId, CancellationToken.None);
+
+        Assert.Equal(DeliveryState.Held, (await ReloadMessageAsync()).DeliveryState);
+        await SingleEventAsync("message.held");
     }
 
     [Fact]

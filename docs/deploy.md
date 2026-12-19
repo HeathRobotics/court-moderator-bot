@@ -134,6 +134,7 @@ A clean, purely factual question to the other parent (work schedule, custody sch
   Set it back to `true` the same way. Note that the next Bicep deploy resets it to the value in `main.bicep`.
 - **Backfill:** the fact worker extracts facts from earlier delivered messages automatically on first start. Watch its logs before relying on answers; a case is only answered once its earlier messages are processed.
 - **Undelivered answers:** the answer text to the asker requests a Twilio status callback. If the carrier reports it `undelivered` or `failed`, the question is relayed to the other parent after all, and a `question.auto-answer-failed` floor event (reason `asker_sms_undelivered`) records why.
+- **Answers never confirmed sent:** on startup the worker relays any question whose answer was saved 2 minutes to 1 day ago but has no Twilio SID (the process stopped mid-send), with reason `asker_sms_unconfirmed`. A send that times out is relayed with reason `asker_sms_delivery_unknown`; one Twilio refuses, with `asker_sms_failed`.
 - **Model cost:** one extraction call per delivered message, plus one answer call per question that is answered. Both default to the moderation model (`Facts:ExtractionModel` and `Facts:AnswerModel` override it).
 
 ## Day to day
